@@ -1,0 +1,190 @@
+// wifi_manager.cpp
+#include "wifi_manager.h"
+#include <WiFi.h>
+#include <cstring>
+
+static WifiStatus    g_ws;
+static unsigned long g_attemptStartMs   = 0;
+static unsigned long g_lastScanMs       = 0;
+static bool          g_connecting       = false;
+
+static String        g_target_ssid;
+static String        g_target_pass;
+static NetworkRole   g_target_role      = NETWORK_ROLE_OFFLINE;
+
+static const unsigned long WIFI_TIMEOUT_MS = 120000UL; // 2 perc
+static const unsigned long RESCAN_MS       = 30000UL;  // 30 mp
+
+// Hálózatok szkennelése, cél kiválasztása (TRAINER > CLIENT > OFFLINE)
+static void choose_target(const DeviceConfig& cfg) {
+    g_ws.trainer_visible = false;
+    g_ws.client_visible  = false;
+
+    WiFi.mode(WIFI_STA);
+    WiFi.disconnect(true, true);
+    delay(100);
+
+    int n = WiFi.scanNetworks(/*async=*/false, /*show_hidden=*/true);
+    for (int i = 0; i < n; ++i) {
+        String ssid = WiFi.SSID(i);
+        if (ssid == cfg.trainer_ssid) {
+            g_ws.trainer_visible = true;
+        }
+        if (ssid == cfg.client_ssid) {
+            g_ws.client_visible = true;
+        }
+    }
+    WiFi.scanDelete();
+
+    if (g_ws.trainer_visible && cfg.trainer_ssid.length()) {
+        g_target_ssid  = cfg.trainer_ssid;
+        g_target_pass  = cfg.trainer_pass;
+        g_target_role  = NETWORK_ROLE_TRAINER;
+    } else if (g_ws.client_visible && cfg.client_ssid.length()) {
+        g_target_ssid  = cfg.client_ssid;
+        g_target_pass  = cfg.client_pass;
+        g_target_role  = NETWORK_ROLE_CLIENT;
+    } else {
+        g_target_ssid  = "";
+        g_target_pass  = "";
+        g_target_role  = NETWORK_ROLE_OFFLINE;
+    }
+
+    Serial.printf("[WIFI] Scan -> trainer:%s client:%s -> target:%s role:%d\n",
+                  g_ws.trainer_visible ? "yes" : "no",
+                  g_ws.client_visible  ? "yes" : "no",
+                  g_target_ssid.c_str(),
+                  (int)g_target_role);
+}
+
+// Elindítjuk a kapcsolódást, vagy lekapcsoljuk a WiFi-t OFFLINE módra
+static void begin_connect() {
+    if (g_target_role == NETWORK_ROLE_OFFLINE || g_target_ssid.length() == 0) {
+        WiFi.disconnect(true, true);
+        WiFi.mode(WIFI_OFF);
+
+        g_ws.role         = NETWORK_ROLE_OFFLINE;
+        g_ws.connected    = false;
+        g_ws.ssid         = "";
+        g_ws.ip           = "";
+        g_ws.rssi_dbm     = 0;
+
+        g_connecting      = false;
+        Serial.println("[WIFI] Nincs ismert hálózat. WiFi OFF.");
+        return;
+    }
+
+    WiFi.mode(WIFI_STA);
+    WiFi.begin(g_target_ssid.c_str(), g_target_pass.c_str());
+
+    g_attemptStartMs = millis();
+    g_connecting     = true;
+
+    g_ws.role      = g_target_role; // optimista, míg tényleg fel nem jön
+    g_ws.connected = false;
+    g_ws.ssid      = g_target_ssid;
+    g_ws.ip        = "";
+    g_ws.rssi_dbm  = 0;
+
+    Serial.printf("[WIFI] Csatlakozás indult SSID='%s' role=%d ...\n",
+                  g_target_ssid.c_str(), (int)g_target_role);
+}
+
+// Frissítjük az aktuális WiFi státuszt
+static void update_ws_runtime(const DeviceConfig& cfg) {
+    if (WiFi.status() == WL_CONNECTED) {
+        g_ws.connected = true;
+        g_ws.ssid      = WiFi.SSID();
+        g_ws.ip        = WiFi.localIP().toString();
+        g_ws.rssi_dbm  = WiFi.RSSI();
+
+        if (g_ws.ssid == cfg.trainer_ssid) {
+            g_ws.role = NETWORK_ROLE_TRAINER;
+        } else if (g_ws.ssid == cfg.client_ssid) {
+            g_ws.role = NETWORK_ROLE_CLIENT;
+        } else {
+            g_ws.role = NETWORK_ROLE_OFFLINE; // fallback
+        }
+    } else {
+        g_ws.connected = false;
+        g_ws.ip        = "";
+        g_ws.rssi_dbm  = 0;
+        // role marad, amíg esetleg OFFLINE-ba nem tesszük timeout után
+    }
+}
+
+// PUBLIC API
+void wifi_begin(const DeviceConfig& cfg) {
+    g_ws.role            = NETWORK_ROLE_OFFLINE;
+    g_ws.trainer_visible = false;
+    g_ws.client_visible  = false;
+    g_ws.connected       = false;
+    g_ws.ssid            = "";
+    g_ws.ip              = "";
+    g_ws.rssi_dbm        = 0;
+
+    Serial.println("[WIFI] wifi_begin()");
+
+    choose_target(cfg);
+    begin_connect();
+
+    g_lastScanMs = millis();
+}
+
+void wifi_loop(const DeviceConfig& cfg) {
+    unsigned long now = millis();
+
+    // Futó státusz frissítése
+    update_ws_runtime(cfg);
+
+    // Ha CLIENT hálón vagyunk, időnként nézzük meg, megjelent-e a tréner.
+    if (g_ws.connected && g_ws.role == NETWORK_ROLE_CLIENT) {
+        if (now - g_lastScanMs > RESCAN_MS) {
+            g_lastScanMs = now;
+            choose_target(cfg);
+
+            // ha most már látjuk a tréner hálót, azonnal váltunk rá
+            if (g_ws.trainer_visible && (g_ws.ssid != cfg.trainer_ssid)) {
+                Serial.println("[WIFI] Tréner hálózat elérhető -> átállás tréner SSID-re.");
+                WiFi.disconnect(true, true);
+                g_target_ssid  = cfg.trainer_ssid;
+                g_target_pass  = cfg.trainer_pass;
+                g_target_role  = NETWORK_ROLE_TRAINER;
+                begin_connect();
+                return;
+            }
+        }
+    }
+
+    // Ha nem vagyunk csatlakozva, de épp próbálkozunk → timeout védelem
+    if (!g_ws.connected && g_connecting) {
+        if (now - g_attemptStartMs > WIFI_TIMEOUT_MS) {
+            Serial.println("[WIFI] Csatlakozás timeout -> WiFi OFF (OFFLINE mód).");
+            WiFi.disconnect(true, true);
+            WiFi.mode(WIFI_OFF);
+
+            g_ws.role      = NETWORK_ROLE_OFFLINE;
+            g_ws.connected = false;
+            g_ws.ssid      = "";
+            g_ws.ip        = "";
+            g_ws.rssi_dbm  = 0;
+
+            g_connecting = false;
+        }
+        return;
+    }
+
+    // Ha OFFLINE-ban vagyunk (nincs kapcsolat, nem connecting),
+    // időnként próbáljuk újra.
+    if (!g_ws.connected && !g_connecting) {
+        if (now - g_lastScanMs > RESCAN_MS) {
+            g_lastScanMs = now;
+            choose_target(cfg);
+            begin_connect();
+        }
+    }
+}
+
+WifiStatus wifi_get_status() {
+    return g_ws;
+}

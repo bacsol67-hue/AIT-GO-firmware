@@ -1,0 +1,272 @@
+:root {
+  /* Színpaletta */
+  --header-bg-color: #ffffff;
+  --sidebar-bg-color: #212529;
+  --sidebar-text-color: #adb5bd;
+  --sidebar-hover-bg: #343a40;
+  --sidebar-active-bg: #c92a2a;
+  --sidebar-active-text: #ffffff;
+  --content-bg-color: #f8f9fa;
+  --card-bg-color: #ffffff;
+  --border-color: #dee2e6;
+  --danger-color: #e03131;
+  --danger-color-hover: #c92a2a;
+  --secondary-color: #6c757d;
+  --secondary-color-hover: #5a6268;
+
+  /* Pico felülírások */
+  --pico-font-family: 'Inter', -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+  --pico-primary: var(--sidebar-active-bg);
+  --pico-primary-hover: #a62323;
+  --pico-card-background-color: var(--card-bg-color);
+  --pico-card-border-color: var(--border-color);
+  --pico-card-box-shadow: 0 1px 3px rgba(0,0,0,0.05), 0 1px 2px rgba(0,0,0,0.1);
+  --pico-border-radius: 0.5rem;
+
+  /* Audiogram színek */
+  --audiogram-grid-color: #e9ecef;
+  --audiogram-right-color: #d6336c;
+  --audiogram-left-color: #1971c2;
+}
+
+/* --- ALAP BEÁLLÍTÁSOK --- */
+body {
+  display: grid;
+  grid-template-rows: auto 1fr;
+  height: 100vh;
+  margin: 0;
+  overflow: hidden;
+}
+
+/* --- FEJLÉC --- */
+.main-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 0 1.5rem;
+  height: 60px;
+  background-color: var(--header-bg-color);
+  border-bottom: 1px solid var(--border-color);
+  gap: 1.5rem;
+}
+.logo img { height: 50px; width: auto; vertical-align: middle; }
+.header-title { font-size: 1.75rem; font-weight: 600; color: var(--pico-h1-color); flex-grow: 1; text-align: center; }
+#header-clock { font-family: 'Courier New', Courier, monospace; font-size: 1.6rem; font-weight: 700; color: var(--sidebar-bg-color); flex-shrink: 0; }
+
+/* --- FŐ ELRENDEZÉS --- */
+.main-container { display: grid; grid-template-columns: 270px 1fr; height: 100%; overflow: hidden; }
+main { padding: 2rem; overflow-y: auto; background-color: var(--content-bg-color); }
+article { margin-bottom: 1.5rem; }
+article > header > p { font-style: italic; color: var(--pico-muted-color); }
+.back-button { margin-bottom: 1rem; }
+
+/* --- OLDALSÁV (NAVIGÁCIÓ) --- */
+aside {
+  background-color: var(--sidebar-bg-color);
+  padding: 1.5rem 1.5rem 0.5rem 1.5rem;
+  border-right: 1px solid var(--border-color);
+  display: flex;
+  flex-direction: column;
+  color: var(--sidebar-text-color);
+}
+aside nav { flex-grow: 1; margin-top: 1.5rem; }
+aside a { display: flex; align-items: center; gap: 0.75rem; text-decoration: none; padding: 0.75rem 1rem; border-radius: var(--pico-border-radius); margin-bottom: 0.5rem; color: var(--sidebar-text-color); font-weight: 500; transition: background-color 0.2s, color 0.2s; }
+aside a:hover { background-color: var(--sidebar-hover-bg); color: var(--sidebar-active-text); }
+aside a.active { background-color: var(--sidebar-active-bg); color: var(--sidebar-active-text); }
+aside a svg { flex-shrink: 0; }
+.sidebar-footer { margin-top: auto; }
+
+/* --- NYELVVÁLASZTÓ --- */
+#lang-selector-container { display: flex; gap: 0.5rem; margin-top: 0.5rem; }
+.lang-button { display: inline-block; padding: 0.4rem 0.8rem; border: 1px solid var(--sidebar-hover-bg); color: var(--sidebar-text-color); background-color: transparent; border-radius: var(--pico-border-radius); font-size: 0.9em; font-weight: 600; cursor: pointer; transition: background-color 0.2s, color 0.2s; text-align: center; flex-grow: 1; }
+.lang-button:hover { background-color: var(--sidebar-hover-bg); color: var(--sidebar-active-text); }
+.lang-button.active { background-color: var(--sidebar-active-bg); color: var(--sidebar-active-text); border-color: var(--sidebar-active-bg); }
+
+/* --- SAJÁT GOMB STÍLUSOK --- */
+.btn { display: inline-block; padding: 0.75rem 1.5rem; border-radius: var(--pico-border-radius); border: 1px solid transparent; font-weight: 600; text-align: center; cursor: pointer; transition: background-color 0.2s, border-color 0.2s; background-color: var(--pico-primary); color: #fff; }
+.btn:hover { background-color: var(--pico-primary-hover); }
+.btn-secondary { background-color: var(--secondary-color); }
+.btn-secondary:hover { background-color: var(--secondary-color-hover); }
+.btn-danger { background-color: var(--danger-color); }
+.btn-danger:hover { background-color: var(--danger-color-hover); }
+
+/* --- SPECIFIKUS KOMPONENSEK --- */
+/* Accordion */
+.accordion-item { border: 1px solid var(--border-color); border-radius: var(--pico-border-radius); margin-bottom: 0.5rem; overflow: hidden; }
+.accordion-header { display: flex; justify-content: space-between; align-items: center; background: #f1f3f5; padding: 0.75rem 1rem; cursor: pointer; font-weight: 600; user-select: none; transition: background-color 0.2s; }
+.accordion-header:hover { background: #e9ecef; }
+.accordion-content { border-top: 1px solid var(--border-color); padding: 1.5rem; display: none; background: var(--card-bg-color); }
+.accordion-content.active { display: block; }
+.summary-text { font-weight: normal; font-size: 0.8em; color: var(--pico-muted-color); }
+
+/* Audiogram */
+.audiogram-container { display: grid; grid-template-columns: 1fr 1fr; gap: 2rem; }
+.audiogram-chart { position: relative; height: 300px; border: 1px solid var(--border-color); }
+.audiogram-chart canvas { position: absolute; top: 0; left: 0; width: 100%; height: 100%; }
+
+/* Audiogram beviteli rész */
+.audiogram-inputs-container { background-color: #f1f3f5; padding: 1rem; border-radius: var(--pico-border-radius); margin-top: 1rem; }
+.audiogram-inputs-container h6 { margin-bottom: 0.75rem; text-align: center; font-size: 0.9em; color: var(--pico-muted-color); }
+.audiogram-input-table { width: 100%; border-collapse: collapse; table-layout: fixed; }
+.audiogram-input-table th { font-size: 0.65em; font-weight: 600; color: var(--pico-muted-color); padding: 0 1px 0.35rem 1px; text-align: center; white-space: nowrap; }
+.audiogram-input-table td { padding: 0 1px; vertical-align: top; }
+.audiogram-input-table input[type="number"] { width: 100%; box-sizing: border-box; font-size: 0.9em; text-align: center; padding: 0.2rem 1px; border: 1px solid var(--border-color); border-radius: var(--pico-border-radius); -moz-appearance: textfield; }
+.audiogram-input-table input[type="number"]::-webkit-outer-spin-button,
+.audiogram-input-table input[type="number"]::-webkit-inner-spin-button { -webkit-appearance: none; margin: 0; }
+
+/* Audiogram Stepper (Fel-Le nyilak) */
+.stepper-input.vertical { display: flex; flex-direction: column; align-items: stretch; }
+.stepper-input.vertical input[type="number"] { border-radius: 0; text-align: center; font-size: 1.1em; font-weight: 600; height: 40px; padding: 0; border-left-color: var(--border-color); border-right-color: var(--border-color); }
+.stepper-input.vertical .stepper-btn { width: 100%; height: 24px; padding: 0; border: 1px solid var(--border-color); background-color: var(--card-bg-color); color: var(--pico-muted-color); cursor: pointer; display: flex; align-items: center; justify-content: center; transition: background-color 0.2s; }
+.stepper-input.vertical .stepper-btn:hover { background-color: #e9ecef; }
+.stepper-input.vertical .stepper-up { border-radius: var(--pico-border-radius) var(--pico-border-radius) 0 0; border-bottom: none; }
+.stepper-input.vertical .stepper-down { border-radius: 0 0 var(--pico-border-radius) var(--pico-border-radius); }
+
+/* Életkor kijelző */
+#client-age-display { display: block; padding: var(--pico-form-element-padding-vertical) var(--pico-form-element-padding-horizontal); background-color: var(--pico-muted-background-color); border-radius: var(--pico-border-radius); margin-top: 0.85rem; }
+
+/* Egyéb vezérlők */
+.filter-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(100px, 1fr)); gap: 0.5rem 1rem; }
+.volume-control { display: grid; grid-template-columns: 1fr 80px; gap: 1rem; align-items: center; margin-bottom: 0.5rem; }
+.volume-control input[type=number] { text-align: center; font-size: 0.9em; padding: 0.5rem 0.2rem; }
+
+/* Értesítés */
+#notification { position: fixed; bottom: 20px; left: 50%; transform: translateX(-50%); background-color: var(--sidebar-bg-color); color: white; padding: 1rem 2rem; border-radius: var(--pico-border-radius); box-shadow: 0 4px 12px rgba(0,0,0,0.15); z-index: 1000; opacity: 0; transition: opacity 0.3s, transform 0.3s; pointer-events: none; }
+#notification.show { opacity: 1; transform: translate(-50%, -10px); }
+
+/* Copyright információ */
+/* Copyright infó az oldalsáv alján */
+/* Copyright infó az oldalsáv alján */
+.copyright-info {
+  margin-top: 2rem;
+  padding-top: 1rem;
+  border-top: 1px solid var(--sidebar-hover-bg);
+  text-align: center;
+}
+
+.copyright-info small {
+  font-size: 0.7em;
+  color: var(--pico-muted-color);
+  line-height: 0.8; /* Sorköz tovább csökkentve */
+}
+/* Modális ablak (felugró) stílusai */
+#modal-overlay {
+  position: fixed;
+  top: 0;
+  left: 0;
+  width: 100%;
+  height: 100%;
+  background-color: rgba(0, 0, 0, 0.6);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  z-index: 2000;
+  opacity: 1;
+  transition: opacity 0.3s ease;
+}
+
+#modal-overlay.hidden {
+  opacity: 0;
+  pointer-events: none;
+}
+
+#modal-content {
+  background-color: var(--card-bg-color);
+  padding: 2rem;
+  border-radius: var(--pico-border-radius);
+  width: 90%;
+  max-width: 500px;
+  box-shadow: 0 5px 15px rgba(0,0,0,0.3);
+}
+
+#modal-content h4 {
+  margin-top: 0;
+}
+
+#modal-content ul {
+  list-style: none;
+  padding: 0;
+  margin: 1.5rem 0;
+}
+
+#modal-content li {
+  margin-bottom: 0.75rem;
+  font-weight: 500;
+}
+
+#modal-content .modal-actions {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 1rem;
+  margin-top: 2rem;
+}
+/* --- RESZPONZÍV BEÁLLÍTÁSOK --- */
+/* A szabályok akkor lépnek érvénybe, ha a képernyő szélessége 768px vagy annál kisebb */
+
+@media (max-width: 768px) {
+  
+  /* Az alapvető elrendezés egyoszloposra vált */
+  .main-container {
+    grid-template-columns: 1fr; /* Két oszlop helyett egy */
+    height: auto;
+    overflow-y: auto;
+  }
+  
+  body {
+    overflow: auto; /* A body görgethető lesz a mobilnézetben */
+  }
+
+  /* Az oldalsávból egy felső menüsáv lesz */
+  aside {
+    height: auto;
+    border-right: none;
+    border-bottom: 1px solid var(--border-color);
+    padding: 1rem;
+  }
+
+  /* A navigációs gombok vízszintesen helyezkednek el és görgethetőek */
+  aside nav {
+    margin-top: 1rem;
+    display: flex;
+    flex-direction: row;
+    overflow-x: auto; /* Vízszintes görgetés, ha nem férnek ki */
+    padding-bottom: 1rem;
+  }
+
+  aside a {
+    flex-shrink: 0; /* A gombok ne zsugorodjanak össze */
+    margin-bottom: 0;
+  }
+
+  /* A sidebar alja (nyelvválasztó, copyright) is igazodik */
+  .sidebar-footer {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    margin-top: 1rem;
+  }
+  .copyright-info {
+    margin-top: 0;
+    padding-top: 0;
+    border-top: none;
+    text-align: right;
+  }
+  #lang-selector-container {
+    margin-top: 0;
+  }
+
+  /* A fő tartalom és a fejléc is kap egy kis finomhangolást */
+  main {
+    padding: 1.5rem 1rem; /* Kisebb margók mobilon */
+  }
+  
+  .header-title, #header-clock {
+    font-size: 1.2rem; /* Kisebb betűméret a fejlécben, hogy elférjen */
+  }
+
+  /* Az audiogram konténer is egyoszloposra vált */
+  .audiogram-container {
+    grid-template-columns: 1fr;
+    gap: 2rem;
+  }
+}

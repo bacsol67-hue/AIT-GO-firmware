@@ -1,0 +1,14 @@
+# PlatformIO
+.pio/
+.vscode/
+
+# OS
+.DS_Store
+Thumbs.db
+
+# Logs / temp
+*.log
+
+# Secrets (ha van ilyen)
+.env
+

@@ -1,0 +1,17 @@
+{
+  "trainer_ssid": "Telekom-weQ9hj",
+  "trainer_pass": "1bxb4u1vavxu",
+  "client_ssid": "TLC 30 SE",
+  "client_pass": "LunaGergelyAkosTimiLaci",
+  "bt_name": "Hi-X25BT",
+  "bt_local_name": "AIT-GO",
+  "bt_addr": "70:da:17:01:33:75",
+  "mqtt_host": "1ff9493a12ff4399b4aff2d214da09ae.s1.eu.hivemq.cloud",
+  "mqtt_port": 8883,
+  "mqtt_user": "AITGO-0001",
+  "mqtt_pass": "2Berard#GO",
+  "mqtt_tls": 1,
+  "mqtt_ca_path": "/isrgrootx1.pem",
+  "mqtt_base": "m5core2/aitgo",
+  "mode": "trainer"
+}

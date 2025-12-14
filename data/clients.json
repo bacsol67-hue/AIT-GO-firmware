@@ -1,0 +1,36 @@
+[
+  {
+    "id": 1,
+    "name": "Kiss Anna",
+    "dob": "2017-03-22",
+    "diagnostics": { "asd": false, "stuttering": false, "hasAudiogram": false },
+    "audiogram": { "l": [], "r": [] },
+    "trainings": [
+      { "vl": 65, "vr": 65, "f": [false, false, false, false, false, false] },
+      { "vl": 66, "vr": 65, "f": [true,  false, false, false, false, false] },
+      { "vl": 67, "vr": 66, "f": [true,  true,  false, false, false, false] },
+      { "vl": 65, "vr": 65, "f": [false, false, false, false, false, false] },
+      { "vl": 66, "vr": 65, "f": [true,  false, false, false, false, false] },
+      { "vl": 65, "vr": 65, "f": [false, false, false, false, false, false] },
+      { "vl": 66, "vr": 65, "f": [true,  false, false, false, false, false] },
+      { "vl": 67, "vr": 66, "f": [true,  true,  false, false, false, false] },
+      { "vl": 65, "vr": 65, "f": [false, false, false, false, false, false] },
+      { "vl": 66, "vr": 65, "f": [true,  false, false, false, false, false] },
+      { "vl": 65, "vr": 65, "f": [false, false, false, false, false, false] },
+      { "vl": 66, "vr": 65, "f": [true,  false, false, false, false, false] },
+      { "vl": 67, "vr": 66, "f": [true,  true,  false, false, false, false] },
+      { "vl": 65, "vr": 65, "f": [false, false, false, false, false, false] },
+      { "vl": 66, "vr": 65, "f": [true,  false, false, false, false, false] },
+      { "vl": 65, "vr": 65, "f": [false, false, false, false, false, false] },
+      { "vl": 66, "vr": 65, "f": [true,  false, false, false, false, false] },
+      { "vl": 67, "vr": 66, "f": [true,  true,  false, false, false, false] },
+      { "vl": 65, "vr": 65, "f": [false, false, false, false, false, false] },
+      { "vl": 66, "vr": 65, "f": [true,  false, false, false, false, false] }
+    ],
+    "planMeta": {
+      "createdAt": "2025-11-11T12:00:00Z",
+      "updatedAt": "2025-11-11T12:10:00Z",
+      "therapist": "Dr. Példa"
+    }
+  }
+]
