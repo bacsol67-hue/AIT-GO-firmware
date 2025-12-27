@@ -66,6 +66,9 @@ struct AitClient {
  * Per-kliens tréning napló (logs/<id>.json)
  */
 struct TrainingLog {
+    // 0 = régi (legacy) formátum; 1 = jelenlegi. (A régi firmware a blokk indításakor
+    // növelte a last_completed_block-ot, ezért V0->V1 migrációnál korrigálunk.)
+    uint8_t schema_version = 1;
     int last_completed_block = 0;
     time_t last_block_timestamp = 0;
     int blocks_on_last_day = 0;

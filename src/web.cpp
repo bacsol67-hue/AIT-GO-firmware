@@ -570,11 +570,7 @@ static void handleSessionStart(AsyncWebServerRequest* req,
   ui_update_training_info("", BLOCK_SECONDS);
   ui_set_state(UI_TRAINING);              // kicsi óra felül + alsó tréning sáv
 
-  // *** TESZT ÜZEM ***
-  // A webes terápia-aktiválás után azonnal indítsuk el a blokk lejátszását
-  // a készüléken is – így a kijelzős Play gombtól függetlenül látjuk,
-  // hogy az audio pipeline működik-e.
-  protocol_handle_play();
+  // V2.2: session_start NEM indit automatikusan zenet. (A tenyleges inditas a keszuleken tortenik.)
 
   // --- Válasz a web UI-nak ---
   DynamicJsonDocument resp(512);

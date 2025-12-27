@@ -1,0 +1,6 @@
+﻿Tag:    stable-v3.4.3
+Branch: dev
+Commit: 896eef04a9521136fbadadf264dbf5495dad9767
+Date:   2025-12-14 20:21:39
+Env:    m5stack-core2
+CLI:    

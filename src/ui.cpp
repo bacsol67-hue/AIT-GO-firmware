@@ -11,7 +11,6 @@
 
 void ui_on_touch(int x, int y);
 void ui_on_playpause_touched();
-static void draw_logo_once();   // elődeklaráció, hogy a fordító ismerje a nevet
 
 static OpenFontRender g_font;
 static uint8_t* g_ttf_buf = nullptr;
@@ -119,6 +118,7 @@ static void ui_draw_text_centered(const String& s, int cx, int cy, int px) {
     M5.Display.setTextDatum(textdatum_t::middle_center);
     M5.Display.setTextSize(2);
     M5.Display.drawString(s, cx, cy);
+    M5.Display.setTextSize(1);
     M5.Display.setTextDatum(textdatum_t::top_left);
     M5.Display.endWrite();
   }
@@ -198,6 +198,15 @@ static const char* ICON64_WAIT    = "/icons/sandclock.png";
 static const char* ICON64_WARNING = "/icons/warning.png";
 static const char* ICON64_DONE    = "/icons/done.png";
 
+// Középső (play/pause/headphone/done) ikon hitbox + cache
+static int  g_center_icon_x = 0;
+static int  g_center_icon_y = 0;
+static int  g_center_icon_w = 0;
+static int  g_center_icon_h = 0;
+static bool g_center_icon_hit_valid = false;
+static const char* g_center_icon_last_path = nullptr;
+
+
 static const int LCD_W = 320;
 static const int LCD_H = 240;
 
@@ -208,6 +217,8 @@ static const int ICON_H = 24;
 static const uint16_t COLOR_DARK_GREEN = M5.Display.color565(0, 80, 0);
 
 static const int TOPBAR_H = 32;
+static const int CLIENT_BAR_H = 76; // 72px bar + 4px pad (B/C + training)
+static const int CENTER_ICON_X_SHIFT = 8; // optikai középre igazítás (ikon PNG margó miatt)
 static const int TIME_Y   = 40;
 static const int TIME_H   = 60;
 
@@ -320,10 +331,8 @@ static void draw_training_overlay_minimal() {
   auto& d = M5.Display;
 
   // Ugyanakkora legyen, mint a normál draw_bottom_bar() területe (LOGO is itt volt)
-  const int BAR_H = 72;
-  const int PAD_B = 4;
-  const int barH  = BAR_H + PAD_B;
-  const int barY  = LCD_H - barH;
+  const int barH = CLIENT_BAR_H;
+  const int barY = LCD_H - barH;
 
   // Teljes alsó területet töröljük, hogy a logó ne látszódjon át
   d.startWrite();
@@ -439,14 +448,12 @@ void draw_training_center_and_title
   auto &d = M5.Display;
 
   // Alsó sáv geometriája (ugyanaz, mint draw_training_overlay_minimal)
-  const int BAR_H = 72;
-  const int PAD_B = 4;
-  const int barH  = BAR_H + PAD_B;
-  const int barY  = LCD_H - barH;
+  const int barH = CLIENT_BAR_H;
+  const int barY = LCD_H - barH;
 
   // Középső terület: topbar alatt, az alsó sáv fölött
   const int clear_top    = TOPBAR_H + 4;
-  const int clear_bottom = barY - 4;   // hagyjunk kis rést a sáv fölött
+  const int clear_bottom = barY - 4;
   const int clear_h      = clear_bottom - clear_top;
   if (clear_h <= 0) return;
 
@@ -467,9 +474,6 @@ void draw_training_center_and_title
   uint16_t orange = d.color565(255, 140, 0);
   d.setTextColor(orange, TFT_BLACK);
 
-  const int cdY = centerY - 10;
-  d.drawString(buf, centerX, cdY);
-
   // Részleges frissítéshez: foglaljuk le a max szélességet/heightot egyszer
   int maxW = d.textWidth("88:88");
   int maxH = d.fontHeight();
@@ -478,81 +482,68 @@ void draw_training_center_and_title
 
   g_train_cd_w  = maxW + padX * 2;
   g_train_cd_h  = maxH + padY * 2;
+
+  // Vertikális elrendezés: a számláló doboz teteje pontosan a clear_top-on,
+  // alatta közvetlenül a 64x64 ikon, így nem lóghat bele az alsó sávba.
+  const int cdY = clear_top + (g_train_cd_h / 2);
+  d.drawString(buf, centerX, cdY);
+
   g_train_cd_x  = centerX - g_train_cd_w / 2;
-  g_train_cd_y  = cdY    - g_train_cd_h / 2;
+  g_train_cd_y  = clear_top;
   g_train_cd_cx = centerX;
   g_train_cd_cy = cdY;
-  
-g_train_cd_rect_ready = true;
 
-// --- Countdown cella-geometria (5 karakter: MM:SS) ---
-// (DejaVu40-al mért fix cellák; TTF itt nem szükséges)
-const int digitW = d.textWidth("8");
-const int colonW = d.textWidth(":");
-const int h      = d.fontHeight();
-const int totalW = digitW * 4 + colonW;
-const int startX = centerX - totalW / 2;
+  g_train_cd_rect_ready = true;
 
-int x = startX;
-for (int i = 0; i < 5; ++i) {
-  const int w = (i == 2) ? colonW : digitW;
-  g_cd_cell_x[i] = x;
-  g_cd_cell_w[i] = w;
-  x += w;
-}
-// Kis plusz padding a "szemcsés" maradványok ellen
-g_cd_cell_y = cdY - (h / 2) - 2;
-g_cd_cell_h = h + 4;
+  // --- Countdown cella-geometria (5 karakter: MM:SS) ---
+  const int digitW = d.textWidth("8");
+  const int colonW = d.textWidth(":");
+  const int h      = d.fontHeight();
+  const int totalW = digitW * 4 + colonW;
+  const int startX = centerX - totalW / 2;
 
-g_cd_last[0] = 0;  // első ticknél mindent rajzolunk
-
-  // --- Cím (státusz) a visszaszámláló alatt ---
-  String title = g_train_status_line;
-  if (title.length() == 0) title = "Tréning folyamatban";
-
-  // .wav levágás, ha véletlen track cím lenne
-  int dot = title.lastIndexOf('.');
-  if (dot > 0 && dot >= (int)title.length() - 4) {
-    String ext = title.substring(dot);
-    ext.toLowerCase();
-    if (ext == ".wav") title = title.substring(0, dot);
+  int x = startX;
+  for (int i = 0; i < 5; ++i) {
+    const int w = (i == 2) ? colonW : digitW;
+    g_cd_cell_x[i] = x;
+    g_cd_cell_w[i] = w;
+    x += w;
   }
-  if (title.length() > 40) title = title.substring(0, 40) + "...";
+  g_cd_cell_y = cdY - (h / 2) - 2;
+  g_cd_cell_h = h + 4;
 
-  // Ékezetekhez TTF (Roboto) – csak egyszer rajzoljuk
-  // Középre igazítva (egyszeri költség, nem 1Hz)
-  if (g_ttf_ok) {
-    g_font.setFontColor(TFT_WHITE, TFT_BLACK);
-    g_font.setFontSize(18);
+  g_cd_last[0] = 0;  // első ticknél mindent rajzolunk
 
-    const int y = cdY + (g_train_cd_h / 2) + 10;
+  // --- Ikon (play/pause/headphone) a visszaszámláló alatt ---
+  const int ICON_SZ = 64;
+  int iconY = g_train_cd_y + g_train_cd_h;
+  const int iconMaxY = clear_bottom - ICON_SZ;
+  if (iconY > iconMaxY) iconY = iconMaxY;
 
-    // A Roboto TTF-hez itt egyszerű, stabil középre igazítást használunk:
-    // szélességet DejaVu18-cal közelítünk, és szükség esetén levágjuk.
-    d.setFont(&fonts::DejaVu18);
-    const int maxW = LCD_W - 16;
-
-    String t = title;
-    int tw = d.textWidth(t.c_str());
-    while (tw > maxW && t.length() > 4) {
-      t = t.substring(0, t.length() - 4) + "...";
-      tw = d.textWidth(t.c_str());
-    }
-
-    int x = centerX - tw / 2;
-    if (x < 8) x = 8;
-    if (x + tw > LCD_W - 8) x = (LCD_W - 8) - tw;
-
-    g_font.setCursor(x, y + 18);
-    g_font.printf("%s", t.c_str());
+  const char* iconPath = ICON64_PLAY;
+  bool hpConnected = audio_headphone_inserted();
+  if (!hpConnected) {
+    iconPath = ICON64_HP;
+  } else if (audio_is_running()) {
+    iconPath = ICON64_PAUSE;
   } else {
-    d.setFont(&fonts::DejaVu18);
-    d.setTextDatum(textdatum_t::top_center);
-    d.setTextColor(TFT_WHITE, TFT_BLACK);
-    int titleY = cdY + (g_train_cd_h / 2) + 10;
-    d.drawString(title, centerX, titleY);
-    d.setTextDatum(textdatum_t::top_left);
+    iconPath = ICON64_PLAY;
   }
+
+  // tréning képernyőn mindig újrapozicionáljuk (ready -> tréning váltáskor különben rossz helyen maradna)
+  if (g_center_icon_hit_valid) {
+    d.fillRect(g_center_icon_x, g_center_icon_y, g_center_icon_w, g_center_icon_h, TFT_BLACK);
+  }
+
+  int iconX = centerX - ICON_SZ / 2 + CENTER_ICON_X_SHIFT;
+  draw_png_display(iconPath, iconX, iconY);
+
+  g_center_icon_x = iconX;
+  g_center_icon_y = iconY;
+  g_center_icon_w = ICON_SZ;
+  g_center_icon_h = ICON_SZ;
+  g_center_icon_hit_valid = true;
+  g_center_icon_last_path = iconPath;
 
   d.setTextDatum(textdatum_t::top_left);
 }
@@ -560,7 +551,9 @@ g_cd_last[0] = 0;  // első ticknél mindent rajzolunk
 
 
 
+
 // Alsó státusz-sáv: aktív kliensnél a logó helyett
+
 static void draw_bottom_bar() {
   // Alsó sáv mérete
   const int BAR_H = 72;
@@ -568,135 +561,18 @@ static void draw_bottom_bar() {
   if (y0 < 0) y0 = 0;
   int h  = LCD_H - y0;
 
-  // Megnézzük, van-e aktív kliens az eszközön
-  int activeIdx = state_get_active_client_idx();
-
-  // Ha nincs aktív kliens: logót rajzolunk az alsó sávba
-  if (activeIdx < 0) {
-    M5.Display.fillRect(0, y0, LCD_W, h, TFT_BLACK);
-
-    int LOGO_W = 180;
-    int LOGO_H = 60;
-    int logo_x = (LCD_W - LOGO_W) / 2;
-    if (logo_x < 0) logo_x = 0;
-    int logo_y = y0 + (h - LOGO_H) / 2;
-    if (logo_y < 0) logo_y = 0;
-
-    draw_png_display(LOGO_PATH, logo_x, logo_y);
-    return;
-  }
-
-  AitClient client;
-  if (!state_get_client((size_t)activeIdx, client)) {
-    // Biztonsági fallback: ha nem sikerül a kliens, akkor is logó
-    M5.Display.fillRect(0, y0, LCD_W, h, TFT_BLACK);
-
-    int LOGO_W = 180;
-    int LOGO_H = 60;
-    int logo_x = (LCD_W - LOGO_W) / 2;
-    if (logo_x < 0) logo_x = 0;
-    int logo_y = y0 + (h - LOGO_H) / 2;
-    if (logo_y < 0) logo_y = 0;
-
-    draw_png_display(LOGO_PATH, logo_x, logo_y);
-    return;
-  }
-
-  // Innentől: alsó sáv törlése és új UI
+  // A régi (kliens + zöld kör + play) layoutot VÉGLEG eltávolítottuk.
+  // Az alsó sáv IDLE képernyőn mindig csak logó lehet.
   M5.Display.fillRect(0, y0, LCD_W, h, TFT_BLACK);
 
-  // --- Bal oldali, sötétzöld kör + ikon ---
-  // Kisebb sugár, hogy ne legyen csonkolva
-  const int circleR  = 30;
-  const int circleCx = circleR + 10;            // bal margó
-  const int circleCy = y0 + h / 2;
+  int LOGO_W = 180;
+  int LOGO_H = 60;
+  int logo_x = (LCD_W - LOGO_W) / 2;
+  if (logo_x < 0) logo_x = 0;
+  int logo_y = y0 + (h - LOGO_H) / 2;
+  if (logo_y < 0) logo_y = 0;
 
-  uint16_t darkGreen = M5.Display.color565(0, 80, 0);
-  M5.Display.fillCircle(circleCx, circleCy, circleR, darkGreen);
-  M5.Display.drawCircle(circleCx, circleCy, circleR, TFT_WHITE);
-
-  // Ikon kiválasztása
-  const char* iconPath = "/icons/headphone_64x64.png";
-
-  bool hpConnected = audio_is_bt_connected() || audio_headphone_inserted();
-  bool isPlaying   = audio_is_running();
-
-  if (!hpConnected) {
-    iconPath = "/icons/headphone_64x64.png";  // nincs füles
-  } else if (isPlaying) {
-    iconPath = "/icons/pause.png";            // lejátszás folyamatban
-  } else {
-    iconPath = "/icons/play.png";             // indítható blokk
-  }
-
-  // Jelenleg a PNG-k 64x64-esek; ha csinálsz 40x40 fehér ikonokat,
-  // akkor elég ezt az értéket 40-re átírni.
-  const int ICON_W = 40;
-  const int ICON_H = 40;
-
-  int iconX = circleCx - ICON_W / 2;
-  int iconY = circleCy - ICON_H / 2;
-  draw_png_display(iconPath, iconX, iconY);
-
-  // --- Jobb oldali szövegrész (KERET NÉLKÜL) ---
-  int rectX = circleCx + circleR + 12;
-  int rectY = y0 + 6;
-  int rectW = LCD_W - rectX - 8;
-  int rectH = h - 12;
-  if (rectW < 20) return; // túl kicsi, nem rajzolunk
-
-  // NINCS fehér keret:
-  // M5.Display.drawRoundRect(rectX, rectY, rectW, rectH, 10, TFT_WHITE);
-
-  // Blokkszám: napló alapján a következő blokk (1..20)
-  TrainingLog log;
-  uint8_t nextBlock = 1;
-  if (state_load_training_log(client.id, log)) {
-    if (log.last_completed_block >= 1 && log.last_completed_block < 20) {
-      nextBlock = log.last_completed_block + 1;
-    } else if (log.last_completed_block >= 20) {
-      nextBlock = 20; // tréning vége
-    }
-  }
-
-  // Hátralévő idő: ha a protokoll nem ad mást, default 30:00
-  int remaining = g_train_remaining;
-  if (remaining <= 0) remaining = 30 * 60;
-
-    // Hátralévő idő...
-  int mm = remaining / 60;
-  int ss = remaining % 60;
-
-  char line2buf[64];
-  // Itt az „é” UTF-8 hex kódokkal: Tr\xC3\xA9ning, és a „–” (\xE2\x80\x93)
-  snprintf(line2buf, sizeof(line2buf),
-           "Tr\xC3\xA9ning: %u / 20  \xE2\x80\x93  %02d:%02d",
-           (unsigned)nextBlock, mm, ss);
-
-  // --- Szöveg kirajzolása TTF-fel (magyar ékezetek!) ---
-  int textX = rectX + 8;
-  int textY = rectY + 6;
-
-  // 1. sor: kliens neve (pl. "Próba Péter")
-  String line1 = client.name;
-  if (line1.length() > 28) {
-    line1 = line1.substring(0, 28) + "...";
-  }
-
-  // 2. sor: "Tréning: N / 20 – mm:ss"
-  String line2(line2buf);
-
-  // Nincs keret, de a háttér legyen biztosan fekete
-  M5.Display.setTextDatum(textdatum_t::top_left);
-  M5.Display.fillRect(textX, textY,
-                      rectW - 16,   // kis margó jobbra
-                      rectH - 12,
-                      TFT_BLACK);
-
-  // Roboto TTF: ~20 px a névhez, ~18 px az alsó sorhoz
-  ui_draw_text_ttf_left(textX,         textY,        20, line1, TFT_WHITE, TFT_BLACK);
-  int lineH = 22; // kb. 20 px magas sor + kis térköz
-  ui_draw_text_ttf_left(textX,         textY + lineH, 18, line2, TFT_WHITE, TFT_BLACK);
+  draw_png_display(LOGO_PATH, logo_x, logo_y);
 }
 
 void ui_ensure_log_reset_for_active_client() {
@@ -832,27 +708,189 @@ static void draw_center_clock_big() {
 
   M5.Display.setTextDatum(top_left);
 }
+
+
+// --- Kliens alsó sáv (B/C képernyő) ---
+static void draw_client_bottom_bar(const AitClient& client, uint8_t block_num, bool done) {
+  const int barH = CLIENT_BAR_H;
+  const int barY = LCD_H - barH;
+
+  M5.Display.fillRect(0, barY, LCD_W, barH, TFT_BLACK);
+
+  String line1 = client.name;
+  if (line1.length() > 28) line1 = line1.substring(0, 28) + "...";
+
+  String line2;
+  if (done) {
+    line2 = String("Blokk: 20 / 20");
+  } else {
+    line2 = String("Blokk: ") + String((unsigned)block_num) + " / 20";
+  }
+
+  // stabil TTF baseline
+  ui_draw_text_ttf_left(10, barY + 12, 20, line1, TFT_WHITE, TFT_BLACK);
+  ui_draw_text_ttf_left(10, barY + 40, 18, line2, TFT_WHITE, TFT_BLACK);
+}
+
+static void draw_ready_screen_static(const AitClient& client, uint8_t next_block) {
+  // Középső terület: topbar alatt, alsó sáv fölött
+  const int barH = CLIENT_BAR_H;
+  const int barY = LCD_H - barH;
+  const int clear_top    = TOPBAR_H + 4;
+  const int clear_bottom = barY - 4;
+  const int clear_h      = clear_bottom - clear_top;
+  if (clear_h <= 0) return;
+
+  const int centerX = LCD_W / 2;
+
+  M5.Display.fillRect(0, clear_top, LCD_W, clear_h, TFT_BLACK);
+
+  // 30:00 narancs visszaszámláló (A/B képernyőn ne lógjon bele az alsó sávba)
+  M5.Display.setFont(&fonts::DejaVu40);
+  M5.Display.setTextSize(1);
+  M5.Display.setTextDatum(textdatum_t::middle_center);
+  uint16_t orange = M5.Display.color565(255, 140, 0);
+  M5.Display.setTextColor(orange, TFT_BLACK);
+  const int maxH = M5.Display.fontHeight();
+  const int cd_h = maxH + 16;                 // padY=8 felül+alul
+  const int cdY  = clear_top + (cd_h / 2);    // pontosan a középső terület tetejéhez igazítjuk
+
+  M5.Display.drawString("30:00", centerX, cdY);
+  M5.Display.setTextDatum(textdatum_t::top_left);
+
+  // Ikon a szám alatt
+  const int ICON_SZ = 64;
+  int iconY = clear_top + cd_h;
+  const int iconMaxY = clear_bottom - ICON_SZ;
+  if (iconY > iconMaxY) iconY = iconMaxY;
+
+  const char* iconPath = ICON64_PLAY;
+  bool hpConnected = audio_headphone_inserted();
+  if (!hpConnected) {
+    iconPath = ICON64_HP;
+  } else {
+    iconPath = ICON64_PLAY;
+  }
+
+  // töröljük a korábbi ikont (ha volt)
+  if (g_center_icon_hit_valid) {
+    M5.Display.fillRect(g_center_icon_x, g_center_icon_y, g_center_icon_w, g_center_icon_h, TFT_BLACK);
+  }
+
+  int iconX = centerX - ICON_SZ / 2 + CENTER_ICON_X_SHIFT;
+  draw_png_display(iconPath, iconX, iconY);
+
+  g_center_icon_x = iconX;
+  g_center_icon_y = iconY;
+  g_center_icon_w = ICON_SZ;
+  g_center_icon_h = ICON_SZ;
+  g_center_icon_hit_valid = true;
+  g_center_icon_last_path = iconPath;
+
+  draw_client_bottom_bar(client, next_block, false);
+}
+
+static void draw_done_screen_static(const AitClient& client) {
+  const int barH = CLIENT_BAR_H;
+  const int barY = LCD_H - barH;
+  const int clear_top    = TOPBAR_H + 4;
+  const int clear_bottom = barY - 4;
+  const int clear_h      = clear_bottom - clear_top;
+  if (clear_h <= 0) return;
+
+  const int centerX = LCD_W / 2;
+
+  M5.Display.fillRect(0, clear_top, LCD_W, clear_h, TFT_BLACK);
+
+  // "KÉSZ"
+  M5.Display.setFont(&fonts::DejaVu40);
+  M5.Display.setTextSize(1);
+  M5.Display.setTextDatum(textdatum_t::middle_center);
+  M5.Display.setTextColor(TFT_WHITE, TFT_BLACK);
+  const int maxH = M5.Display.fontHeight();
+  const int cd_h = maxH + 16;
+  const int cdY  = clear_top + (cd_h / 2);
+  M5.Display.drawString("K\xC3\x89SZ", centerX, cdY);
+  M5.Display.setTextDatum(textdatum_t::top_left);
+
+  // Done ikon
+  const int ICON_SZ = 64;
+  int iconY = clear_top + cd_h;
+  const int iconMaxY = clear_bottom - ICON_SZ;
+  if (iconY > iconMaxY) iconY = iconMaxY;
+  const char* iconPath = ICON64_DONE;
+
+  if (g_center_icon_hit_valid) {
+    M5.Display.fillRect(g_center_icon_x, g_center_icon_y, g_center_icon_w, g_center_icon_h, TFT_BLACK);
+  }
+
+  int iconX = centerX - ICON_SZ / 2 + CENTER_ICON_X_SHIFT;
+  draw_png_display(iconPath, iconX, iconY);
+
+  g_center_icon_x = iconX;
+  g_center_icon_y = iconY;
+  g_center_icon_w = ICON_SZ;
+  g_center_icon_h = ICON_SZ;
+  g_center_icon_hit_valid = false; // DONE képernyőn ne legyen érinthető
+  g_center_icon_last_path = iconPath;
+
+  draw_client_bottom_bar(client, 20, true);
+}
+
 // Összes releváns rész újrarajzolása (nem törlünk teljes képernyőt)
+
 static void ui_redraw_all_immediate() {
+  // teljes képernyő törlés csak akkor, amikor tényleg kell (g_dirty)
   M5.Display.fillRect(0, 0, LCD_W, LCD_H, TFT_BLACK);
-  
-  // Ikonok kirajzolása
+
+  // Topbar ikonok
   refresh_wifi_icon();
   refresh_hp_icon();
   refresh_mqtt_icon();
   refresh_battery();
 
-  // Alsó sáv: aktív kliensnél státusz, különben logó
-  draw_bottom_bar();
-
-  // Óra megjelenítése az UI állapot alapján
-  if (g_ui_state == UI_IDLE) {
-    // Üresjárat: nagy középső óra
-    draw_center_clock_big(); 
-  } else {
-    // Tréning / lejátszás közben a kicsi óra marad felül
-    refresh_timebox();
+  const bool training_active = (g_train_remaining > 0);
+  if (training_active) {
+    // tréning alatt nem itt rajzolunk (a training ág kezeli)
+    return;
   }
+
+  int activeIdx = state_get_active_client_idx();
+  if (activeIdx < 0) {
+    // A képernyő: idle + logó
+    g_center_icon_hit_valid = false;
+    g_center_icon_last_path = nullptr;
+    draw_bottom_bar();
+    draw_center_clock_big();
+    return;
+  }
+
+  AitClient client;
+  if (!state_get_client((size_t)activeIdx, client)) {
+    // fallback: idle
+    g_center_icon_hit_valid = false;
+    g_center_icon_last_path = nullptr;
+    draw_bottom_bar();
+    draw_center_clock_big();
+    return;
+  }
+
+  // Log alapján: következő blokk (1..20)
+  TrainingLog log;
+  state_load_training_log(client.id, log);
+
+  if (log.last_completed_block >= 20) {
+    // C képernyő: KÉSZ
+    draw_done_screen_static(client);
+    return;
+  }
+
+  uint8_t nextBlock = (uint8_t)(log.last_completed_block + 1);
+  if (nextBlock < 1) nextBlock = 1;
+  if (nextBlock > 20) nextBlock = 20;
+
+  // B képernyő: indítható
+  draw_ready_screen_static(client, nextBlock);
 }
 
 
@@ -940,14 +978,40 @@ void ui_loop() {
     // hogy a nagy TTF + teljes framebuffer frissítés ne foglalja el az SPI buszt.
   }
 
-  // Touch kezelés mindig él
-  auto event = M5.Touch.getDetail();
-  if (event.wasPressed()) {
-    Serial.printf("[UI] Touch x=%d y=%d\n", event.x, event.y);
-    ui_on_touch(event.x, event.y);
+
+
+// --- CENTER ICON POLL (READY/TRAINING) ---
+// READY módban: ha bedugják/kihúzzák a jack-et, frissítsük az ikont villogás nélkül.
+if (!training_active) {
+  int activeIdx = state_get_active_client_idx();
+  if (activeIdx >= 0 && g_center_icon_hit_valid) {
+    const char* want = ICON64_PLAY;
+    if (!audio_headphone_inserted()) want = ICON64_HP;
+    // READY-ben nincs pause
+    if (g_center_icon_last_path != want) {
+      // csak ikon terület törlés + újrarajz
+      M5.Display.fillRect(g_center_icon_x, g_center_icon_y, g_center_icon_w, g_center_icon_h, TFT_BLACK);
+      draw_png_display(want, g_center_icon_x, g_center_icon_y);
+      g_center_icon_last_path = want;
+    }
+  }
+} else {
+  // tréning közben: play/pause váltásnál frissítsük az ikont
+  if (g_center_icon_hit_valid) {
+    const char* want = ICON64_PLAY;
+    if (!audio_headphone_inserted()) want = ICON64_HP;
+    else if (audio_is_running()) want = ICON64_PAUSE;
+    else want = ICON64_PLAY;
+
+    if (g_center_icon_last_path != want) {
+      M5.Display.fillRect(g_center_icon_x, g_center_icon_y, g_center_icon_w, g_center_icon_h, TFT_BLACK);
+      draw_png_display(want, g_center_icon_x, g_center_icon_y);
+      g_center_icon_last_path = want;
+    }
   }
 }
-
+  // Touch kezel s: gyors poll a main loopban (ui_main_touch_poll), hogy a r vid tapok se vesszenek el.
+}
 
 void ui_set_fs_ready(bool ready) {
   if (g_fs_ready != ready) {
@@ -976,6 +1040,7 @@ void ui_set_state(UiState st) {
   if (g_ui_state != st) { g_ui_state = st; g_dirty = true; }
 }
 
+
 void ui_update_time(const String& hhmm, const String& ymd) {
   // csak akkor dolgozunk, ha tényleg változott
   if (g_clock_str != hhmm || g_date_str != ymd) {
@@ -988,13 +1053,11 @@ void ui_update_time(const String& hhmm, const String& ymd) {
       return;
     }
 
-    if (g_ui_state == UI_IDLE) {
-      // IDLE: csak nagy, középső óra, a felső kis óra törölve
+    // A/B/C képernyő: nagy óra csak akkor, ha NINCS aktív kliens
+    int activeIdx = state_get_active_client_idx();
+    if (activeIdx < 0 && g_ui_state == UI_IDLE) {
       clear_time_rect();
       draw_center_clock_big();
-    } else {
-      // Nem tréning közben (pl. menük, stb.): kis óra frissítése
-      refresh_timebox();
     }
   }
 }
@@ -1086,45 +1149,80 @@ void ui_main_touch_poll() {
         ui_on_touch(event.x, event.y);
     }
 }
-void ui_on_touch(int x, int y) {
-  Serial.printf("[UI] ui_on_touch() meghívva: x=%d y=%d\n", x, y);
 
+void ui_on_touch(int x, int y) {
+  Serial.printf("[UI] ui_on_touch() x=%d y=%d\n", x, y);
+
+  const bool training_active = (g_train_remaining > 0);
+
+  // 1) Középső ikon hitbox (B és tréning képernyőn)
+  if (g_center_icon_hit_valid) {
+    const int HIT_PAD = 18;
+    if (x >= (g_center_icon_x - HIT_PAD) && x < (g_center_icon_x + g_center_icon_w + HIT_PAD) &&
+        y >= (g_center_icon_y - HIT_PAD) && y < (g_center_icon_y + g_center_icon_h + HIT_PAD)) {
+      // csak vezetékes fejhallgatóval engedjük
+      if (!audio_headphone_inserted()) {
+        Serial.println("[UI] Nincs vezetékes fejhallgató -> nem indítunk zenét.");
+        // ikon frissítés (headphone)
+        g_center_icon_last_path = nullptr;
+        g_dirty = true;
+        return;
+      }
+
+      // Toggle logika:
+      // - tréning képernyőn: pause/resume (protocol_handle_pause() kezeli a két állapotot)
+      // - ready képernyőn: play (következő blokk indítása)
+      if (training_active) {
+        Serial.println("[UI] Ikon -> TOGGLE (PAUSE/RESUME)");
+        protocol_handle_pause();
+      } else {
+        Serial.println("[UI] Ikon -> PLAY");
+        protocol_handle_play();
+      }
+
+      // ikon biztos frissítése
+      g_center_icon_last_path = nullptr;
+      return;
+    }
+  }
+
+  // 2) Tréning közben: alsó sáv 3 részre osztva (hangerő)
   int h = M5.Display.height();
   int w = M5.Display.width();
   const int BAR_H  = 40;
   int bar_y0 = h - BAR_H;
 
-  bool training_active = (g_train_remaining > 0);
-
-  // --- Tréning közben: alsó sáv 3 részre osztva ---
   if (training_active && y >= bar_y0) {
     int third = w / 3;
 
     if (x < third) {
-      // BAL harmad – ide később tehetünk Play/Pause funkciót, most csak logolunk
-      Serial.println("[UI] Alsó sáv BAL – (jelenleg nincs akció)");
+      // BAL harmad – Play/Pause toggle
+      if (!audio_headphone_inserted()) {
+        Serial.println("[UI] Alsó BAL: nincs vezetékes fejhallgató");
+        return;
+      }
+      Serial.println("[UI] Alsó BAL -> TOGGLE (PAUSE/RESUME)");
+      protocol_handle_pause();
+      g_center_icon_last_path = nullptr;
+      return;
     } else if (x < 2 * third) {
-      // KÖZÉP – Volume -1 dB
       Serial.println("[UI] Alsó sáv KÖZÉP – Volume -1 dB");
-      protocol_adjust_volume_offset(-10); // -1.0 dB
+      protocol_adjust_volume_offset(-10);
     } else {
-      // JOBB – Volume +1 dB
       Serial.println("[UI] Alsó sáv JOBB – Volume +1 dB");
-      protocol_adjust_volume_offset(+10); // +1.0 dB
+      protocol_adjust_volume_offset(+10);
     }
     return;
   }
-
-  // --- Nem tréning: alsó sáv érintése = Play/Pause, mint korábban ---
-  if (!training_active && y > (h * 2) / 3) {
-    Serial.println("[UI] Alsó státuszsáv/KÖR érintve -> Play/Pause HANDLER HÍVÁSA");
-    ui_on_playpause_touched();
-  }
 }
 
-// Play/Pause logika (nem tréning alatt)
+// Play/Pause logika (ikon / alsó BAL)
 void ui_on_playpause_touched() {
-  Serial.println("[UI] Play/Pause handler HÍVÁSA");
-  protocol_handle_play();
+  // Marad kompatibilitásból, de már nem használjuk a régi 'alsó harmad' logikát.
+  if (!audio_headphone_inserted()) return;
+  if (audio_is_running()) protocol_handle_pause();
+  else protocol_handle_play();
 }
+
+
 

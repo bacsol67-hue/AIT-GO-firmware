@@ -100,6 +100,7 @@ void setup() {
 
 void loop() {
   M5.update();
+  ui_main_touch_poll();
   
   // --- JAVÍTÁS: Létrehozzuk a 'now'-t rögtön az elején! ---
   uint32_t now = millis();

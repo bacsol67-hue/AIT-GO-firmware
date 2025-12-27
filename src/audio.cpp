@@ -44,6 +44,7 @@ static ES8388   g_es8388(&Wire, SYS_I2C_SDA_PIN, SYS_I2C_SCL_PIN);
 static portMUX_TYPE g_atomic_mux = portMUX_INITIALIZER_UNLOCKED;
 
 static volatile bool g_is_playing   = false;
+static volatile bool g_is_paused    = false;
 // Track-vége esemény számláló (STOP/PAUSE nem növeli). Protokoll ebből indít következő számot.
 static volatile uint32_t g_track_end_seq = 0;
 static uint32_t          g_track_end_seq_consumed = 0;
@@ -53,6 +54,7 @@ static char g_bt_name_safe[32] = {0};
 
 static AudioOutputType g_desired_output = OUTPUT_I2S;
 static AudioOutput    *g_out            = nullptr;
+static float           g_last_gain      = 1.0f;   // utolsó beállított (master-rel együtt) lineáris gain
 // Globális digitális master gain (terápiás anyagok -18 dBFS normalizálva)
 // ~ +12 dB ≈ 4× szorzó
 static constexpr float MASTER_GAIN_DB = 12.0f;
@@ -107,6 +109,7 @@ static void destroy_decoder(bool ended_naturally = false) {
 
   portENTER_CRITICAL(&g_atomic_mux);
   g_is_playing = false;
+  g_is_paused  = false;
   if (ended_naturally) {
     g_track_end_seq++;
   }
@@ -200,6 +203,7 @@ static bool start_playback(const char* path) {
 
   portENTER_CRITICAL(&g_atomic_mux);
   g_is_playing = true;
+  g_is_paused  = false;
   portEXIT_CRITICAL(&g_atomic_mux);
 
   Serial.printf("[AUDIO] Lejátszás ELINDULT: %s\n", path);
@@ -213,8 +217,29 @@ static void handle_cmd(const AudioCommand& cmd) {
       break;
 
     case CMD_STOP:
-    case CMD_PAUSE:
       destroy_decoder();
+      break;
+
+    // Soft pause: dekóder és fájlpozíció megmarad, RESUME ugyanonnan folytat.
+    case CMD_PAUSE:
+      portENTER_CRITICAL(&g_atomic_mux);
+      g_is_paused = true;
+      portEXIT_CRITICAL(&g_atomic_mux);
+      // opcionális: gain 0-ra, hogy azonnal csönd legyen
+      if (g_out) g_out->SetGain(0.0f);
+      break;
+
+    case CMD_RESUME:
+      portENTER_CRITICAL(&g_atomic_mux);
+      g_is_paused = false;
+      portEXIT_CRITICAL(&g_atomic_mux);
+      if (g_out) g_out->SetGain(g_last_gain);
+      break;
+
+    case CMD_RELEASE_OUTPUT:
+      // Promptok (M5.Speaker) előtt: szabadítsuk fel az I2S-t.
+      destroy_decoder();
+      destroy_output();
       break;
 
     case CMD_SET_NOTCH_FILTERS:
@@ -242,6 +267,7 @@ static void handle_cmd(const AudioCommand& cmd) {
 
       if (g_out) {
         g_out->SetGain(gain);
+        g_last_gain = gain;
         Serial.printf(
           "[AUDIO] Output gain set: %.0f%% (type=%d)\n",
           gain * 100.0f,
@@ -304,8 +330,9 @@ AudioOutputType audio_get_output_type() {
 }
 
 bool audio_start_playback(const char* filename) {
-  if (!audio_is_bt_connected() && !audio_headphone_inserted()) {
-    Serial.println("[AUDIO] Lejátszás blokkolva: nincs fejhallgató (BT vagy jack).");
+  // Jelen verzió: csak VEZETÉKES fejhallgató engedélyezett.
+  if (!audio_headphone_inserted()) {
+    Serial.println("[AUDIO] Lejátszás blokkolva: nincs vezetékes fejhallgató (jack).");
     return false;
   }
   if (!audioCommandQueue) return false;
@@ -325,6 +352,27 @@ void audio_stop_playback() {
   if (!audioCommandQueue) return;
   AudioCommand cmd{};
   cmd.type = CMD_STOP;
+  xQueueSend(audioCommandQueue, &cmd, 0);
+}
+
+void audio_pause_playback() {
+  if (!audioCommandQueue) return;
+  AudioCommand cmd{};
+  cmd.type = CMD_PAUSE;
+  xQueueSend(audioCommandQueue, &cmd, 0);
+}
+
+void audio_resume_playback() {
+  if (!audioCommandQueue) return;
+  AudioCommand cmd{};
+  cmd.type = CMD_RESUME;
+  xQueueSend(audioCommandQueue, &cmd, 0);
+}
+
+void audio_release_output() {
+  if (!audioCommandQueue) return;
+  AudioCommand cmd{};
+  cmd.type = CMD_RELEASE_OUTPUT;
   xQueueSend(audioCommandQueue, &cmd, 0);
 }
 void audio_set_volume_percent(uint8_t percent) {
@@ -376,9 +424,20 @@ void audio_set_notch_filters(const bool filters[6]) {
 }
 
 bool audio_is_running() {
+  bool playing;
+  bool paused;
+  portENTER_CRITICAL(&g_atomic_mux);
+  playing = g_is_playing;
+  paused  = g_is_paused;
+  portEXIT_CRITICAL(&g_atomic_mux);
+  // "running" = ténylegesen szól. Pause állapotban a dekóder megvan, de nem fut.
+  return playing && !paused;
+}
+
+bool audio_is_paused() {
   bool v;
   portENTER_CRITICAL(&g_atomic_mux);
-  v = g_is_playing;
+  v = g_is_paused;
   portEXIT_CRITICAL(&g_atomic_mux);
   return v;
 }
@@ -435,11 +494,26 @@ void audioTask(void *pvParameters) {
       handle_cmd(cmd);
     }
 
+    // PAUSE: a dekódert nem futtatjuk, így a fájlpozíció és a belső állapot megmarad.
+    bool paused_now = false;
+    portENTER_CRITICAL(&g_atomic_mux);
+    paused_now = g_is_paused;
+    portEXIT_CRITICAL(&g_atomic_mux);
+    if (g_decoder && paused_now) {
+      vTaskDelay(pdMS_TO_TICKS(2));
+      continue;
+    }
+
     // Dekóder futtatása – a cél: minél stabilabban tölteni az I2S kimenetet.
     // FONTOS BUGFIX: bizonyos AudioGenerator verziók a track végén úgy állnak le,
     // hogy isRunning() false lesz, de loop() már nem hívódik → a dekóder objektum
     // bennragad, g_is_playing true marad, és a protokoll nem indít következő tracket.
     if (g_decoder) {
+      // PAUSE: dekódert és fájlpozíciót megtartjuk, csak nem hívjuk a loop()-ot.
+      if (audio_is_paused()) {
+        vTaskDelay(pdMS_TO_TICKS(2));
+        continue;
+      }
       if (g_decoder->isRunning()) {
         uint32_t t0 = micros();
         // Rövid burst: több loop() hívás, de korlátozott idő alatt

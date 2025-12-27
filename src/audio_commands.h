@@ -7,6 +7,8 @@ enum AudioCommandType {
     CMD_PLAY,
     CMD_STOP,
     CMD_PAUSE,
+    CMD_RESUME,
+    CMD_RELEASE_OUTPUT,    // I2S erőforrás felszabadítása (promptokhoz)
     CMD_SET_OUTPUT,        // kimenet váltása (I2S/A2DP)
     CMD_SET_NOTCH_FILTERS, // lyukszűrők
     CMD_SET_VOLUME         // opcionális hangerő (I2S)

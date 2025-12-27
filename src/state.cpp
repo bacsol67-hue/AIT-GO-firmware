@@ -363,6 +363,7 @@ bool state_set_active_client(int index) {
 
 // --- napló be/ki ------------------------------------------------------------
 bool state_load_training_log(const String& client_id, TrainingLog& out) {
+    out.schema_version      = 1;
     out.last_completed_block = 0;
     out.last_block_timestamp = 0;
     out.blocks_on_last_day   = 0;
@@ -388,10 +389,25 @@ bool state_load_training_log(const String& client_id, TrainingLog& out) {
         return false;
     }
 
+    uint8_t ver = doc["schema_version"] | 0;
+
     out.last_completed_block = doc["last_completed_block"] | 0;
     out.last_block_timestamp = doc["last_block_timestamp"] | 0;
     out.blocks_on_last_day   = doc["blocks_on_last_day"]   | 0;
     out.volume_offset_db_x10 = doc["volume_offset_db_x10"] | 0;
+
+    // V0 -> V1 migráció: a régi firmware a blokk indításakor írta a logot
+    // (tehát 1 blokk elindítása után már 1-et látott a számláló, reboot után 2/20 lett).
+    // Itt óvatosan korrigálunk: last_completed_block-- és a napi számláló/timestamp nullázása.
+    if (ver == 0) {
+        if (out.last_completed_block > 0) out.last_completed_block -= 1;
+        out.blocks_on_last_day   = 0;
+        out.last_block_timestamp = 0;
+        out.schema_version       = 1;
+        state_save_training_log(client_id, out);
+    } else {
+        out.schema_version = ver;
+    }
 
     return true;
 }
@@ -405,6 +421,7 @@ bool state_save_training_log(const String& client_id, const TrainingLog& log) {
     }
 
     DynamicJsonDocument doc(1024);
+    doc["schema_version"]      = (uint8_t)log.schema_version;
     doc["last_completed_block"] = log.last_completed_block;
     doc["last_block_timestamp"] = log.last_block_timestamp;
     doc["blocks_on_last_day"]   = log.blocks_on_last_day;
