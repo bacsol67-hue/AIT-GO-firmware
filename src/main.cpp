@@ -60,7 +60,6 @@ void setup() {
   if (!audioCommandQueue) {
     Serial.println("[AUDIO] Hiba: audioCommandQueue nem jött létre!");
   }
-  audio_start_core0_task(devCfg);
 
   // *** FONTOS VÁLTOZÁS ***
   // AudioTask → CORE0, közepes prioritással (4), hogy az async_tcp (CPU1) ne éhezzen ki.
@@ -161,18 +160,14 @@ void loop() {
     ui_update_time(hhmm, ymd);
   }
 
-  // --- Fejhallgató ikon (BT vagy bedugott jack) ---
+  // --- Fejhallgató ikon (V3: csak vezetékes jack) ---
   static bool   lastHp   = false;
   static int    lastBatt = -1000;
   static String lastName;
 
-  bool bt      = audio_is_bt_connected();
-  bool wiredOk = audio_has_wired_output();
-  bool hp      = (bt || wiredOk);
-
-  int    batt = audio_get_headphone_battery();
-  String name = audio_get_bt_connected_name();
-  if (name.isEmpty() && wiredOk) name = "wired";
+  bool hp = audio_headphone_inserted();
+  int    batt = -1;
+  String name = hp ? "wired" : "";
 
   if (hp != lastHp || batt != lastBatt || name != lastName) {
     ui_update_bt(hp, name, batt);

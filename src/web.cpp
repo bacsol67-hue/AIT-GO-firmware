@@ -3,6 +3,7 @@
 #include <Arduino.h>
 #include <LittleFS.h>
 #include <ArduinoJson.h>
+#include <vector>
 #include <SD.h>
 #include <ESPAsyncWebServer.h>
 #include <M5Unified.h>
@@ -18,11 +19,116 @@
 static AsyncWebServer* g_srv  = nullptr;
 static NetworkRole     g_role = NETWORK_ROLE_OFFLINE;
 static const char*     CLIENTS_FILE = "/clients.json";
-
+static const char*     kLogDir      = "/logs";
 // Kalibrációs fájlok létezésének cache-e, hogy ne kelljen
 // minden /api/status hívásnál LittleFS-t piszkálni.
 static bool g_calib_wired_exists = false;
 static bool g_calib_bt_exists    = false;
+
+// -------------------------------------------------------------------
+// Logs / kliensváltás segédek
+// -------------------------------------------------------------------
+static String logPathForId(const String& id) {
+  return String("/logs/") + id + ".json";
+}
+
+struct ClientSig {
+  String id;
+  String name;
+  String dob;
+};
+
+static void collectClientSigs(std::vector<ClientSig>& sigs) {
+  sigs.clear();
+  AitClient c;
+  size_t n = state_get_client_count();
+  sigs.reserve(n);
+  for (size_t i = 0; i < n; ++i) {
+    if (state_get_client(i, c)) {
+      ClientSig s;
+      s.id = c.id;
+      s.name = c.name;
+      s.dob = c.dob;
+      sigs.push_back(s);
+    }
+  }
+}
+
+static const ClientSig* findSigById(const std::vector<ClientSig>& sigs, const String& id) {
+  for (const auto& s : sigs) {
+    if (s.id == id) return &s;
+  }
+  return nullptr;
+}
+
+// Ha egy kliens ID újra felhasználásra kerül, de a DOB eltér,
+// akkor nagy valószínűséggel új személyről van szó -> töröljük a korábbi logot.
+static void purgeReusedIdLogsIfDobChanged(const std::vector<ClientSig>& oldSigs,
+                                         const std::vector<ClientSig>& newSigs) {
+  for (const auto& ns : newSigs) {
+    const ClientSig* os = findSigById(oldSigs, ns.id);
+    if (!os) continue;
+    if (os->dob.length() && ns.dob.length() && os->dob != ns.dob) {
+      String p = logPathForId(ns.id);
+      if (LittleFS.exists(p)) {
+        LittleFS.remove(p);
+      }
+    }
+  }
+}
+
+static void collectClientIds(std::vector<String>& ids) {
+  ids.clear();
+  AitClient c;
+  size_t n = state_get_client_count();
+  ids.reserve(n);
+  for (size_t i = 0; i < n; ++i) {
+    if (state_get_client(i, c)) {
+      ids.push_back(c.id);
+    }
+  }
+}
+
+static bool idInList(const std::vector<String>& ids, const String& id) {
+  for (const auto& x : ids) {
+    if (x == id) return true;
+  }
+  return false;
+}
+
+// /logs/* törlése (tréning progress / klienshez kötött naplók)
+static void purgeAllLogs() {
+  if (!LittleFS.exists(kLogDir)) return;
+  File root = LittleFS.open(kLogDir);
+  if (!root) return;
+
+  File f = root.openNextFile();
+  while (f) {
+    const bool isDir = f.isDirectory();
+    String p = f.name();
+    f.close();
+
+    // Csak fájlokat törlünk, könyvtárat nem (különben "remove(): bad arguments" lehet)
+    if (!isDir && p.length()) {
+      LittleFS.remove(p);
+    }
+    f = root.openNextFile();
+  }
+  root.close();
+}
+
+// Törli azokat a logokat, amelyek az új klienslistában már nem szerepelnek
+static void purgeOrphanLogs(const std::vector<String>& oldIds, const std::vector<String>& newIds) {
+  for (const auto& oid : oldIds) {
+    if (!idInList(newIds, oid)) {
+      String p = logPathForId(oid);
+      if (LittleFS.exists(p)) {
+        LittleFS.remove(p);
+      }
+    }
+  }
+}
+
 
 // -------------------------------------------------------------------
 // Segédek
@@ -99,14 +205,8 @@ struct BodyBuf {
 };
 
 static const char* getCalibFileForCurrentOutput() {
-  AudioOutputType t = audio_get_output_type();
-  if (t == OUTPUT_A2DP) {
-    // Bluetooth fejhallgató kalibráció
-    return "/calibration_bt.json";
-  } else {
-    // Vezetékes / I2S kalibráció
-    return "/calibration_wired.json";
-  }
+  // V3: csak vezetékes jack, egységes kalibrációs fájl
+  return "/calibration.json";
 }
 
 // -------------------------------------------------------------------
@@ -139,13 +239,21 @@ static void handleClientsPost(AsyncWebServerRequest* req,
                               uint8_t* data, size_t len,
                               size_t index, size_t total) {
   if (!ensureTrainer(req)) return;
+
   static File wf;
+  static std::vector<String> prevIds;
+  static std::vector<ClientSig> prevSigs;
 
   if (index == 0) {
     if (!LittleFS.begin()) {
       sendJson(req, 500, "{\"error\":\"fs\"}");
       return;
     }
+
+    // Snapshot: korábbi kliens adatok (árva logok + ID újrafelhasználás eset)
+    collectClientSigs(prevSigs);
+    collectClientIds(prevIds);
+
     wf = LittleFS.open(CLIENTS_FILE, "w");
     if (!wf) {
       sendJson(req, 500, "{\"error\":\"open\"}");
@@ -167,6 +275,30 @@ static void handleClientsPost(AsyncWebServerRequest* req,
     // RAM-ban is frissítjük a klienslistát, hogy azonnal látszódjon
     state_reload_clients();
 
+    // Új kliens ID-k / aláírások, majd log cleanup
+    std::vector<String> newIds;
+    std::vector<ClientSig> newSigs;
+    collectClientIds(newIds);
+    collectClientSigs(newSigs);
+
+    purgeOrphanLogs(prevIds, newIds);
+    purgeReusedIdLogsIfDobChanged(prevSigs, newSigs);
+
+    // Aktív kliens index sanity: ha túlmutat az új listán, legyen -1
+    int active = state_get_active_client_idx();
+    if (active >= (int)state_get_client_count()) {
+      state_set_active_client(-1);
+    }
+
+    // Ha üres klienslista jött fel → session stop + UI Idle
+    if (state_get_client_count() == 0) {
+      audio_stop_playback();
+      protocol_begin();
+      state_set_active_client(-1);
+      ui_update_training_info("", 0);
+      ui_set_state(UI_IDLE);
+    }
+
     sendJson(req, 200, "{\"ok\":true}");
   }
 }
@@ -174,17 +306,34 @@ static void handleClientsPost(AsyncWebServerRequest* req,
 static void handleClientsDelete(AsyncWebServerRequest* req) {
   if (!ensureTrainer(req)) return;
 
-  // RAM állapot: aktív kliens törlése (-1 = nincs aktív kliens)
+  if (!LittleFS.begin()) {
+    sendJson(req, 500, "{\"error\":\"fs\"}");
+    return;
+  }
+
+  // Futó session / audio azonnal álljon le
+  audio_stop_playback();
+  protocol_begin();
+
+  // RAM + fájl állapot: nincs aktív kliens
   state_set_active_client(-1);
 
-  // UI visszaállítása: nincs aktív kliens → IDLE képernyő + logó
+  // Kliens adatbázis törlése
+  LittleFS.remove(CLIENTS_FILE);
+
+  // Aktív kliens index fájl törlése (biztos wipe)
+  LittleFS.remove("/active.txt");
+
+  // Tréning logok törlése, hogy új kliensnél 1/20-ról induljon
+  purgeAllLogs();
+
+  // RAM frissítés
+  state_reload_clients();
+  state_reload_active_index();
+
+  // UI visszaállítása IDLE-re
   ui_update_training_info("", 0);
   ui_set_state(UI_IDLE);
-
-  // Opcionálisan a clients.json-t is törölhetjük – most csináljuk:
-  if (LittleFS.begin()) {
-    LittleFS.remove(CLIENTS_FILE);
-  }
 
   sendJson(req, 200, "{\"ok\":true}");
 }
@@ -206,12 +355,11 @@ static void handleStatus(AsyncWebServerRequest* req) {
   doc["role"] = (g_role == NETWORK_ROLE_TRAINER) ? "trainer"
                 : (g_role == NETWORK_ROLE_CLIENT ? "client" : "offline");
 
-  // Fejhallgató állapot
-  bool bt  = audio_is_bt_connected();
+  // Fejhallgató állapot (V3: csak vezetékes jack)
   bool hpw = audio_headphone_inserted();
-  doc["bt_connected"] = bt;             // BT link
-  doc["hp_inserted"]  = hpw;            // jack a Core2-ben
-  doc["hp_connected"] = (bt || hpw);    // bármelyik jó
+  doc["bt_connected"] = false;
+  doc["hp_inserted"]  = hpw;
+  doc["hp_connected"] = hpw;
   doc["playing"]      = audio_is_running();
 
   // Eszköz akkumulátor
@@ -227,8 +375,8 @@ static void handleStatus(AsyncWebServerRequest* req) {
   // mert az flash I/O és akadozást okozhat az audióban.
   // Ehelyett a kalibrációs POST mentéskor frissített cache-t használjuk.
   doc["calib_wired"] = g_calib_wired_exists;
-  doc["calib_bt"]    = g_calib_bt_exists;
-  doc["calib_ready"] = (g_calib_wired_exists || g_calib_bt_exists);
+  doc["calib_bt"]    = false;
+  doc["calib_ready"] = g_calib_wired_exists;
 
   // Aktív kliens az eszközön
   int activeIdx = state_get_active_client_idx();
@@ -312,28 +460,8 @@ static void handleOutput(AsyncWebServerRequest* req, uint8_t* data,
     return;
   }
 
-  // Opcionális mezők: type (wired/bt/auto) és percent (0..100)
-  bool        hasType = doc.containsKey("type");
-  const char* outType = hasType ? doc["type"].as<const char*>() : nullptr;
-  int         percent = doc["percent"] | -1;
-
-  // --- Kimeneti mód váltása CSAK akkor, ha type mezőt kaptunk ---
-  if (hasType && outType) {
-    if (strcmp(outType, "wired") == 0) {
-      // Vezetékes (I2S) kimenet kényszerítése
-      audio_set_output_mode(OUTPUT_I2S);
-    } else if (strcmp(outType, "bt") == 0) {
-      // Bluetooth kimenet kényszerítése
-      audio_set_output_mode(OUTPUT_A2DP);
-    } else {
-      // "auto" vagy ismeretlen string: jack érzékelés alapján döntünk
-      if (audio_has_wired_output()) {
-        audio_set_output_mode(OUTPUT_I2S);
-      } else {
-        audio_set_output_mode(OUTPUT_A2DP);
-      }
-    }
-  }
+  // Opcionális mező: percent (0..100)
+  int percent = doc["percent"] | -1;
 
   // --- Hangerő beállítása 0..100% között ---
   if (percent >= 0 && percent <= 100) {
@@ -409,11 +537,10 @@ static void handleCalibPost(AsyncWebServerRequest* req,
     Serial.printf("[CALIB] Calibration saved to %s, %u bytes.\n",
                   s_path.c_str(), (unsigned)total);
 
-    // --- Kalibrációs cache frissítése ---
-    if (s_path == "/calibration_wired.json") {
+    // --- Kalibrációs cache frissítése (V3: egyetlen fájl) ---
+    if (s_path == "/calibration.json") {
       g_calib_wired_exists = true;
-    } else if (s_path == "/calibration_bt.json") {
-      g_calib_bt_exists = true;
+      g_calib_bt_exists = false;
     }
 
     sendJson(req, 200, "{\"ok\":true}");
@@ -565,12 +692,14 @@ static void handleSessionStart(AsyncWebServerRequest* req,
     file = "/whitenoise/white_noise_5min.wav";
   }
 
-  // --- UI előkészítés tréninghez ---
-  const int BLOCK_SECONDS = 30 * 60;      // 30 perc
-  ui_update_training_info("", BLOCK_SECONDS);
-  ui_set_state(UI_TRAINING);              // kicsi óra felül + alsó tréning sáv
+  // --- UI előkészítés ---
+  // READY állapot: PLAY ikon, nincs visszaszámláló, és NEM indul el automatikusan a lejátszás.
+  // (A tényleges indítás a készüléken a PLAY érintésre történik.)
+  ui_update_training_info("", 0);
 
-  // V2.2: session_start NEM indit automatikusan zenet. (A tenyleges inditas a keszuleken tortenik.)
+  // Kényszerített újrarajzolás: webes aktiváláskor nincs touch-event
+  ui_set_state(UI_BOOTING);
+  ui_set_state(UI_TRAINING);
 
   // --- Válasz a web UI-nak ---
   DynamicJsonDocument resp(512);
@@ -656,8 +785,8 @@ void web_begin(AsyncWebServer* server) {
   // **LittleFS + kalibrációs cache + statikus UI**
   if (LittleFS.begin()) {
     // Kalibrációs fájlok létezésének egyszeri beolvasása
-    g_calib_wired_exists = LittleFS.exists("/calibration_wired.json");
-    g_calib_bt_exists    = LittleFS.exists("/calibration_bt.json");
+    g_calib_wired_exists = LittleFS.exists("/calibration.json");
+    g_calib_bt_exists    = false;
 
     // Statikus web UI kiszolgálása
     g_srv->serveStatic("/", LittleFS, "/").setDefaultFile("index.html");

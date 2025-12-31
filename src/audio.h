@@ -1,52 +1,66 @@
 #pragma once
 #include <Arduino.h>
-#include "state.h"
 
-// Audio kimeneti módok
-enum AudioOutputType {
-    OUTPUT_NONE = 0,
-    OUTPUT_I2S,
-    OUTPUT_A2DP
+// -----------------------------------------------------------------------------
+// AIT-GO Core2 audio API (vezetékes-only alap)
+// - Core0: audioTask() fut, Core1: UI/protocol/web parancsol queue-n keresztül
+// -----------------------------------------------------------------------------
+
+enum AudioOutputType : uint8_t {
+  OUTPUT_I2S  = 0,   // ES8388 / I2S (vezetékes fejhallgató)
+  OUTPUT_A2DP = 1,   // (V3-ban nem használt) kompatibilitás miatt bent hagyva
 };
 
-// Inicializálás és feladat indítása
+// Core0 init
 void audio_setup();
-void audio_start_core0_task(const DeviceConfig& cfg);
-void audioTask(void *pvParameters);
+void audioTask(void* pv);
 
-// Vezérlő API
-// true = a lejátszás kérése sikeresen sorba lett állítva
-// false = blokkolva / queue full / nincs audio queue
-bool audio_start_playback(const char *filename);
+// Lejátszás
+bool audio_start_playback(const char* path);
 void audio_stop_playback();
-// Soft pause/resume: a dekódert és a fájlpozíciót megtartja, így RESUME ugyanonnan folytat.
 void audio_pause_playback();
 void audio_resume_playback();
 
-// I2S erőforrás felszabadítása (dekóder + output), hogy a beépített hangszórón
-// (M5.Speaker) le tudjunk játszani promptokat ütközés/zaj nélkül.
+bool audio_is_running();
+bool audio_is_paused();
+bool audio_is_playing();
+
+// Track ended esemény (1x igaz, utána törlődik)
+bool audio_take_track_ended_event();
+
+// --- SD kártya ---
+// A Core2-n a /musics és /whitenoise fájlok az SD kártyán vannak.
+// A firmware több helyről is hívhatja, ezért idempotens.
+bool audio_sd_begin();
+bool audio_sd_is_mounted();
+
+// Fejhallgató jack detektálás
+bool audio_headphone_inserted();
+
+// Output type (kompatibilitás)
+void          audio_set_output_type(AudioOutputType type);
+AudioOutputType audio_get_output_type();
+
+// DAC routing (codec OUT1/OUT2)
+#define AUDIO_DAC_OUT_NONE      0x00
+#define AUDIO_DAC_OUT_HEADPHONE 0x14   // OUT1
+#define AUDIO_DAC_OUT_SPEAKER   0x28   // OUT2
+#define AUDIO_DAC_OUT_ALL       0x3C   // debug
+#define AUDIO_DAC_OUT_BOTH      AUDIO_DAC_OUT_ALL
+
+uint8_t audio_get_dac_output();
+void    audio_set_dac_output(uint8_t mask);
+
+// I2S output felszabadítás (RAM)
 void audio_release_output();
-void audio_set_output_mode(AudioOutputType mode);
-void audio_set_notch_filters(const bool filters[6]);
-void audio_set_volume_dbfs(float dbfs);
-// ÚJ: kalibráció – 0..100% DAC / kimeneti hangerő
+
+// Hangerő százalék (0..100)
 void audio_set_volume_percent(uint8_t percent);
 
-// Visszajelzés / állapot
-AudioOutputType audio_get_output_type();
-bool   audio_is_running();
-bool   audio_is_paused();
-// true, ha az előző hívás óta legalább egy track természetes módon lefutott.
-// (STOP/PAUSE nem számít ide.)
-bool   audio_take_track_ended_event();
-bool   audio_is_bt_connected();
-int    audio_get_headphone_battery();
-String audio_get_bt_connected_name();
+// Notch filter beállítás (DSP később; jelenleg csak állapotot tárolunk)
+void audio_set_notch_filters(const bool filters[6]);
 
-// Hardver állapot
-bool   audio_headphone_inserted();
-
-// „wired elérhető” = tényleges jack-in
-static inline bool audio_has_wired_output() {
-    return audio_headphone_inserted();
-}
+// Codec / erősítő segédek
+void audio_set_speaker_amp(bool on);
+void audio_set_codec_mute(bool mute);
+bool audio_codec_ready();

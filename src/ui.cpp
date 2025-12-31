@@ -5,12 +5,22 @@
 #include "ui.h"
 #include "state.h"   // <-- ÚJ: aktív kliens, log
 #include "audio.h"   // <-- ÚJ: fejhallgató + lejátszás állapota
+#include "prompts.h" // <-- ÚJ: rövid beep a belső hangszórón
 #include <OpenFontRender.h>
 #include <esp_heap_caps.h>
 #include "protocol.h"  // Ezt is!
 
 void ui_on_touch(int x, int y);
 void ui_on_playpause_touched();
+
+// A Play/Pause logika garantalja az exkluziv hasznalatot:
+// Pause -> zene leall (F), utana beep (H); Resume -> beep (H), utana zene (F).
+static void ui_safe_beep(uint16_t freq_hz = 2000, uint16_t duration_ms = 60, uint8_t volume = 140) {
+  // Beep kizárólag a beépített hangszórón (M5.Speaker),
+  // ne kapcsolgassuk a codec OUT1/OUT2-t, mert az sercegést okozhat a jack-en.
+  prompts_beep(freq_hz, duration_ms, volume);
+}
+
 
 static OpenFontRender g_font;
 static uint8_t* g_ttf_buf = nullptr;
@@ -188,7 +198,7 @@ static const char* ICON_MQTT_OFF    = "/icons/mqtt.png";
 static const char* ICON_MQTT_ORANGE = "/icons/mqtt_orange.png";
 static const char* ICON_MQTT_GREEN  = "/icons/mqtt_green.png";
 static const char* ICON_BATTERY     = "/icons/battery.png";
-static const char* LOGO_PATH        = "/logo.png";
+static const char* LOGO_PATH        = "/logo2.png";
 
 // Alsó sáv 64×64-es ikonok
 static const char* ICON64_HP      = "/icons/headphone_64x64.png";
@@ -524,10 +534,10 @@ void draw_training_center_and_title
   bool hpConnected = audio_headphone_inserted();
   if (!hpConnected) {
     iconPath = ICON64_HP;
-  } else if (audio_is_running()) {
-    iconPath = ICON64_PAUSE;
   } else {
-    iconPath = ICON64_PLAY;
+    // tréning alatt: pause esetén PLAY ikon, egyébként PAUSE.
+    if (protocol_is_session_paused()) iconPath = ICON64_PLAY;
+    else iconPath = ICON64_PAUSE;
   }
 
   // tréning képernyőn mindig újrapozicionáljuk (ready -> tréning váltáskor különben rossz helyen maradna)
@@ -1000,7 +1010,7 @@ if (!training_active) {
   if (g_center_icon_hit_valid) {
     const char* want = ICON64_PLAY;
     if (!audio_headphone_inserted()) want = ICON64_HP;
-    else if (audio_is_running()) want = ICON64_PAUSE;
+    else if (!protocol_is_session_paused()) want = ICON64_PAUSE;
     else want = ICON64_PLAY;
 
     if (g_center_icon_last_path != want) {
@@ -1174,9 +1184,22 @@ void ui_on_touch(int x, int y) {
       // - ready képernyőn: play (következő blokk indítása)
       if (training_active) {
         Serial.println("[UI] Ikon -> TOGGLE (PAUSE/RESUME)");
-        protocol_handle_pause();
+        // Ne csipogjunk a zene alatt: ha épp fut, először pause, utána beep.
+        // Ha paused állapotból ...
+        const bool was_paused = protocol_is_session_paused();
+        if (was_paused) {
+          ui_safe_beep(2000, 60, 140);
+          protocol_handle_pause(); // RESUME
+        } else {
+          protocol_handle_pause(); // PAUSE
+          ui_safe_beep(2000, 60, 140);
+        }
       } else {
         Serial.println("[UI] Ikon -> PLAY");
+        // (H) beep (csak belső hangszóró)
+        ui_safe_beep(2000, 60, 140);
+
+        // (F) zene (audio.cpp automatikusan a jack kimenetre routol)
         protocol_handle_play();
       }
 
@@ -1202,7 +1225,18 @@ void ui_on_touch(int x, int y) {
         return;
       }
       Serial.println("[UI] Alsó BAL -> TOGGLE (PAUSE/RESUME)");
-      protocol_handle_pause();
+      const bool was_paused = protocol_is_session_paused();
+      if (was_paused) {
+        // (H) beep (csak belső hangszóró), majd folytatás
+        ui_safe_beep(2000, 60, 140);
+        protocol_handle_pause(); // RESUME
+      } else {
+        // (F) zene szünet
+        protocol_handle_pause(); // PAUSE
+
+        // (H) beep (csak belső hangszóró)
+        ui_safe_beep(2000, 60, 140);
+      }
       g_center_icon_last_path = nullptr;
       return;
     } else if (x < 2 * third) {
@@ -1220,8 +1254,13 @@ void ui_on_touch(int x, int y) {
 void ui_on_playpause_touched() {
   // Marad kompatibilitásból, de már nem használjuk a régi 'alsó harmad' logikát.
   if (!audio_headphone_inserted()) return;
-  if (audio_is_running()) protocol_handle_pause();
-  else protocol_handle_play();
+  // Tréning közben: a protocol_handle_pause() toggol (PAUSE/RESUME).
+  // Ha nincs aktív tréning, akkor PLAY.
+  if (protocol_is_session_paused() || audio_is_playing()) {
+    protocol_handle_pause();
+  } else {
+    protocol_handle_play();
+  }
 }
 
 

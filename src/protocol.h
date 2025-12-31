@@ -16,6 +16,10 @@ void protocol_loop();  // Fő állapotgép, a main loop()-ból hívva
 // --- Eseménykezelők (UI-tól és más moduloktól érkező események) ---
 void protocol_handle_play();
 void protocol_handle_pause();
+
+// UI helper: true when a training session exists but is currently paused.
+// (Used for play/pause icon and touch logic.)
+bool protocol_is_session_paused();
 void protocol_handle_next_client(); // Kliensváltás gomb
 void protocol_update_state(); // Kényszerített állapotfrissítés (pl. webes beállítás után)
 // Hangerő finomhangolás (±0.1 dB egységekben, itt ±10 = ±1.0 dB)

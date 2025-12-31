@@ -3,7 +3,6 @@
 #include "state.h"
 #include "audio.h"
 #include "time_mgr.h"
-#include "prompts.h"
 
 #include <Arduino.h>
 #include <SD.h>
@@ -21,11 +20,9 @@ static bool      g_session_active     = false;
 static uint8_t   g_session_block_num  = 0;   // 1..20
 static String    g_session_client_id  = "";
 static uint32_t  g_session_start_ms   = 0;
-// PAUSE támogatás (egyszerű, audio-barát megoldás):
-// - pause: eltesszük a még hátralévő másodperceket, és leállítjuk az audio dekódert
-// - resume: a blokkon belüli lejátszás újraindul (a track elejéről), de a visszaszámláló folytatódik
-static uint32_t  g_pause_remaining_sec = 0;
-static uint32_t  g_pause_at_ms         = 0;
+
+static uint32_t  g_pause_started_ms  = 0;
+static uint32_t  g_pause_accum_ms    = 0; // összesített pause idő (ms)
 
 static std::vector<String> g_music_files;
 
@@ -43,16 +40,38 @@ static uint32_t g_waiting_audio_start_ms= 0;
 static bool     g_prev_audio_running    = false;
 static bool     g_pool_exhausted_logged = false;
 
+// UI helper: paused state query
+bool protocol_is_session_paused() {
+  return (g_proto_state == STATE_PAUSED);
+}
+
 static const int SESSION_BLOCKLEN_SEC = 30 * 60; // 30 perc
 
-// Prompt wav fájlok (beépített hangszóró)
-// Prompt WAV fájlok az SD kártyán.
-// (A felhasználó SD struktúrája: /prompts/*.wav)
-static const char* PROMPT_TRAINING_START      = "/prompts/training_start_hu.wav";
-static const char* PROMPT_FIRST_HEARING_DONE  = "/prompts/first_hearing_done_hu.wav";
-static const char* PROMPT_TODAY_DONE          = "/prompts/today_done_hu.wav";
-static const char* PROMPT_TRAINING_DONE       = "/prompts/training_done_hu.wav";
-static const char* PROMPT_TRAINING_COMPLETED  = "/prompts/training_completed_hu.wav";
+// Pause idő kezelése: a blokk ideje pause alatt nem fogy.
+static uint32_t protocol_get_paused_ms(uint32_t now_ms) {
+  uint32_t paused = g_pause_accum_ms;
+  if (g_proto_state == STATE_PAUSED && g_pause_started_ms != 0 && now_ms >= g_pause_started_ms) {
+    paused += (now_ms - g_pause_started_ms);
+  }
+  uint32_t base = (now_ms >= g_session_start_ms) ? (now_ms - g_session_start_ms) : 0;
+  if (paused > base) paused = base;
+  return paused;
+}
+
+static uint32_t protocol_get_elapsed_sec(uint32_t now_ms) {
+  uint32_t base = (now_ms >= g_session_start_ms) ? (now_ms - g_session_start_ms) : 0;
+  uint32_t paused = protocol_get_paused_ms(now_ms);
+  if (paused > base) paused = base;
+  return (base - paused) / 1000;
+}
+
+static int protocol_calc_remaining_sec(uint32_t now_ms) {
+  uint32_t elapsed_sec = protocol_get_elapsed_sec(now_ms);
+  int remaining = SESSION_BLOCKLEN_SEC - (int)elapsed_sec;
+  if (remaining < 0) remaining = 0;
+  return remaining;
+}
+
 
 // --- Segédfüggvények ---
 
@@ -82,7 +101,17 @@ static time_t strip_to_local_day(time_t t) {
 static bool refresh_music_list_from_sd() {
   g_music_files.clear();
 
+  // Biztosítsuk, hogy az SD fel legyen csatolva (különben "File system is not mounted").
+  if (!audio_sd_begin()) {
+    proto_log("SD kartya nincs felcsatolva!");
+    return false;
+  }
+
   File dir = SD.open("/musics");
+  if (!dir || !dir.isDirectory()) {
+    // FAT-on előfordulhat, hogy a mappa neve nagybetűs (MUSICS)
+    dir = SD.open("/MUSICS");
+  }
   if (!dir || !dir.isDirectory()) {
     proto_log("/musics konyvtar nem elerheto az SD-n!");
     return false;
@@ -187,8 +216,6 @@ void protocol_begin() {
   g_session_block_num  = 0;
   g_session_client_id  = "";
   g_session_start_ms   = 0;
-  g_pause_remaining_sec = 0;
-  g_pause_at_ms         = 0;
   g_block_unused_indices.clear();
   g_current_track      = "";
 
@@ -202,34 +229,20 @@ void protocol_begin() {
 void protocol_loop() {
   if (!g_session_active) return;
 
-  // Spec: ha lejátszás közben lecsatlakozik a vezetékes fejhallgató,
-  // akkor PAUSE módba váltunk (zene megáll, visszaszámláló megáll).
-  if (g_proto_state == STATE_PLAYING && !audio_headphone_inserted()) {
-    proto_log("Fejhallgato lecsatlakozott -> PAUSE");
-    protocol_handle_pause();
-    return;
-  }
-
-  // PAUSE: nem számolunk tovább, nem váltunk tracket, csak a UI maradjon stabil
-  if (g_proto_state == STATE_PAUSED) {
-    ui_update_training_status(String(g_session_block_num) + ". trening szunet", g_pause_remaining_sec);
-    return;
-  }
-
   uint32_t now_ms      = millis();
-  uint32_t elapsed_sec = (now_ms - g_session_start_ms) / 1000;
+  uint32_t elapsed_sec = protocol_get_elapsed_sec(now_ms);
   int remaining        = SESSION_BLOCKLEN_SEC - (int)elapsed_sec;
   if (remaining < 0) remaining = 0;
-
-  // Track váltás:
-  // - Indításkor VÁRUNK, amíg az audio ténylegesen elindul (különben queue-flood).
-  // - Track-véget csak akkor érzékelünk, ha az audio futott, majd leállt (falling edge).
-  bool running_now = audio_is_running();
+// Track váltás:
+  // - Indításkor várunk, amíg az audio ténylegesen elindul (különben queue-flood).
+  // - Track-véget kizárólag az audio modul "természetes vége" eseményéből vesszük
+  //   (STOP/PAUSE/RESUME nem számít, így PAUSE után nem ugrik a következő számra).
+  const bool running_now = audio_is_running();
 
   if (elapsed_sec < (uint32_t)SESSION_BLOCKLEN_SEC) {
     if (g_waiting_audio_start) {
       if (running_now) {
-        // Lejátszás elindult -> innentől a track-véget edge alapon figyeljük.
+        // Lejátszás elindult -> innentől track-end eseményt figyelünk.
         g_waiting_audio_start = false;
       } else {
         // Ha 8 másodpercen belül sem indult el, próbáljuk újra UGYANAZT a tracket
@@ -241,9 +254,9 @@ void protocol_loop() {
           g_waiting_audio_start_ms = now_ms;
         }
       }
-    } else {
-      // Track vége = előző körben futott, most már nem fut.
-      if (g_prev_audio_running && !running_now) {
+    } else if (g_proto_state == STATE_PLAYING) {
+      // Track vége esemény (csak természetes vég)
+      if (audio_take_track_ended_event()) {
         proto_log("Aktiv blokk alatt a track befejezodott, uj zene inditasa...");
         if (!start_next_track_in_block()) {
           if (!g_pool_exhausted_logged) {
@@ -257,58 +270,21 @@ void protocol_loop() {
 
   g_prev_audio_running = running_now;
 
+
   // UI frissítés (status + hátralévő idő)
-  String status = String(g_session_block_num) + ". trening folyamatban";
+  String status;
+  if (g_proto_state == STATE_PAUSED) status = String(g_session_block_num) + ". trening szunet";
+  else status = String(g_session_block_num) + ". trening folyamatban";
   ui_update_training_status(status, remaining);
 
   // Blokk vége
   if (elapsed_sec >= (uint32_t)SESSION_BLOCKLEN_SEC) {
     proto_log("Blokk lejart, leallitas.");
-
-    // Napló frissítése CSAK a blokk befejezésekor.
-    if (g_session_client_id.length() > 0 && g_session_block_num > 0) {
-      TrainingLog log;
-      state_load_training_log(g_session_client_id, log);
-
-      time_t now      = get_current_timestamp();
-      time_t today    = strip_to_local_day(now);
-      time_t last_day = strip_to_local_day(log.last_block_timestamp ? log.last_block_timestamp : now);
-
-      // Csak előre engedjük
-      if (log.last_completed_block < (int)g_session_block_num) {
-        log.last_completed_block = g_session_block_num;
-      }
-      log.last_block_timestamp = now;
-      if (today == last_day) {
-        log.blocks_on_last_day++;
-      } else {
-        log.blocks_on_last_day = 1;
-      }
-      state_save_training_log(g_session_client_id, log);
-    }
-
-    audio_pause_playback();
-
-    // Prompt a blokk végén (beépített hangszóró)
-    audio_release_output();
-    delay(80);
-    {
-      TrainingLog log{};
-      if (state_load_training_log(g_session_client_id, log)) {
-        if (g_session_block_num >= 20) {
-          prompts_play_wav_sd(PROMPT_TRAINING_COMPLETED);
-        } else if (log.blocks_on_last_day == 1) {
-          prompts_play_wav_sd(PROMPT_FIRST_HEARING_DONE);
-        } else if (log.blocks_on_last_day == 2) {
-          prompts_play_wav_sd(PROMPT_TODAY_DONE);
-        } else {
-          // 3. (és további) blokk az adott napon – általános "kész" prompt.
-          prompts_play_wav_sd(PROMPT_TRAINING_DONE);
-        }
-      }
-    }
+    audio_stop_playback();
     g_session_active = false;
     g_proto_state    = STATE_IDLE;
+    g_pause_started_ms = 0;
+    g_pause_accum_ms   = 0;
     g_block_unused_indices.clear();
     g_current_track = "";
 
@@ -324,27 +300,6 @@ void protocol_loop() {
 // Play gomb (érintés) / tréning indítása
 void protocol_handle_play() {
   proto_log("protocol_handle_play() hivva");
-
-  // Csak vezetékes fejhallgatóval
-  if (!audio_headphone_inserted()) {
-    protocol_apply_state("Nincs csatlakoztatott fejhallgató!", 0);
-    return;
-  }
-
-  // Ha pause-ban vagyunk, akkor ez RESUME
-  if (g_session_active && g_proto_state == STATE_PAUSED) {
-    proto_log("RESUME");
-    // visszaállítjuk a session_start_ms-t, hogy a hátralévő idő folytatódjon
-    uint32_t played_sec = (uint32_t)(SESSION_BLOCKLEN_SEC - g_pause_remaining_sec);
-    g_session_start_ms = millis() - played_sec * 1000UL;
-
-    // VALÓDI RESUME: a dekóder/fájlpozíció megmarad audio_pause_playback() után.
-    audio_resume_playback();
-
-    g_proto_state = STATE_PLAYING;
-    protocol_apply_state(String(g_session_block_num) + ". trening folytatva", g_pause_remaining_sec);
-    return;
-  }
 
   // Aktív kliens kell
   int idx = state_get_active_client_idx();
@@ -385,12 +340,6 @@ void protocol_handle_play() {
     return;
   }
 
-  // Prompt a beépített hangszórón a zene előtt
-  // (I2S felszabadítás → prompt → utána újraindul a fejhallgatós lejátszás)
-  audio_release_output();
-  delay(80);
-  prompts_play_wav_sd(PROMPT_TRAINING_START);
-
   // Első track indítása ebben a blokkban
   if (!start_next_track_in_block()) {
     protocol_apply_state("Nem sikerult zenet inditani.", 0);
@@ -399,8 +348,19 @@ void protocol_handle_play() {
 
   proto_log(String("Blokk ") + String(nextBlock) + " elindult.");
 
-  // FONTOS: blokkot csak a LEJÁRT / BEFEJEZETT állapotban tekintjük teljesítettnek.
-  // Így újraindítás esetén nem ugrik előre a számláló.
+  // Napló frissítése (indításkor tekintjük teljesítettnek – teszt üzem)
+  time_t now       = get_current_timestamp();
+  time_t today     = strip_to_local_day(now);
+  time_t last_day  = strip_to_local_day(log.last_block_timestamp ? log.last_block_timestamp : now);
+
+  log.last_completed_block = nextBlock;
+  log.last_block_timestamp = now;
+  if (today == last_day) {
+    log.blocks_on_last_day++;
+  } else {
+    log.blocks_on_last_day = 1;
+  }
+  state_save_training_log(client.id, log);
 
   // Belső állapot beállítása
   g_session_active    = true;
@@ -409,61 +369,52 @@ void protocol_handle_play() {
   g_session_start_ms  = millis();
   g_proto_state       = STATE_PLAYING;
 
-  // Indításkori státusz – itt már 30 perc a visszaszámláló
+  
+  g_pause_started_ms = 0;
+  g_pause_accum_ms   = 0;
+// Indításkori státusz – itt már 30 perc a visszaszámláló
   String status = String(nextBlock) + ". trening elinditva";
   protocol_apply_state(status, SESSION_BLOCKLEN_SEC);
 }
 
-// Pause/stop – teszt üzemre elég egy egyszerű leállítás
-
+// Pause/Resume – tréning közben csak a zene álljon meg, és onnan folytassuk.
+// (A számláló pause alatt nem fogy.)
 void protocol_handle_pause() {
   if (!g_session_active) return;
 
+  uint32_t now_ms = millis();
+  int remaining   = protocol_calc_remaining_sec(now_ms);
+
   if (g_proto_state == STATE_PLAYING) {
-    proto_log("PAUSE: leallitas (session marad)");
-
-    // aktuális remaining számítása
-    uint32_t now_ms      = millis();
-    uint32_t elapsed_sec = (now_ms - g_session_start_ms) / 1000;
-    int remaining        = SESSION_BLOCKLEN_SEC - (int)elapsed_sec;
-    if (remaining < 0) remaining = 0;
-
-    g_pause_remaining_sec = remaining;
-    g_pause_at_ms         = now_ms;
-
-    // VALÓDI PAUSE: nem dobjuk el a dekódert → RESUME ugyanonnan folytat.
+    proto_log("PAUSE: zene szunet");
     audio_pause_playback();
-
-    // Érintés-visszajelző: rövid beep a belső hangszórón.
-    // (Csak akkor, ha a vezetékes fejhallgató még csatlakoztatva van → tipikusan user touch.)
-    if (audio_headphone_inserted()) {
-      prompts_beep();
+    // Sorrend: előbb ténylegesen PAUSE állapotba kerülünk (F), utána jöhet a (H) beep.
+    const uint32_t WAIT_AUDIO_PAUSE_MS = 250;
+    uint32_t t0 = millis();
+    while (!audio_is_paused() && (millis() - t0) < WAIT_AUDIO_PAUSE_MS) {
+      delay(5);
     }
-
     g_proto_state = STATE_PAUSED;
-    protocol_apply_state(String(g_session_block_num) + ". trening szunet", g_pause_remaining_sec);
+    g_pause_started_ms = now_ms;
+    protocol_apply_state(String(g_session_block_num) + ". trening szunet", remaining);
     return;
   }
 
   if (g_proto_state == STATE_PAUSED) {
-    // Resume ugyanazzal a gombbal
-    proto_log("PAUSE gomb -> RESUME");
-    // ugyanezt csináljuk, mint protocol_handle_play() resume ága
-    uint32_t played_sec = (uint32_t)(SESSION_BLOCKLEN_SEC - g_pause_remaining_sec);
-    g_session_start_ms = millis() - played_sec * 1000UL;
-
-    // Érintés-visszajelző: rövid beep a belső hangszórón (még a RESUME előtt).
-    if (audio_headphone_inserted()) {
-      prompts_beep();
-    }
-
+    proto_log("RESUME: zene folytatas");
     audio_resume_playback();
-
     g_proto_state = STATE_PLAYING;
-    protocol_apply_state(String(g_session_block_num) + ". trening folytatva", g_pause_remaining_sec);
+    // Pause idő összesítése: a blokk ideje pause alatt nem fogy.
+    if (g_pause_started_ms != 0 && now_ms >= g_pause_started_ms) {
+      g_pause_accum_ms += (now_ms - g_pause_started_ms);
+    }
+    g_pause_started_ms = 0;
+    // UI-t rögtön frissítjük (a protocol_loop majd felülírja a következő tickben)
+    protocol_apply_state(String(g_session_block_num) + ". trening folytatva", remaining);
     return;
   }
 }
+
 
 // Egyszerű kliens-váltó: ciklikusan léptetjük az aktív klienst.
 void protocol_handle_next_client() {
@@ -515,13 +466,9 @@ void protocol_adjust_volume_offset(int dB_delta_x10) {
   // Tréning közben NE ugorjon vissza 30:00-ra a számláló:
   int remaining = 0;
   if (g_session_active) {
-    uint32_t now_ms      = millis();
-    uint32_t elapsed_sec = (now_ms - g_session_start_ms) / 1000;
-    remaining            = SESSION_BLOCKLEN_SEC - (int)elapsed_sec;
-    if (remaining < 0) remaining = 0;
+    remaining = protocol_calc_remaining_sec(millis());
   }
-
-  protocol_apply_state(msg, remaining);
+protocol_apply_state(msg, remaining);
 
   // Jelenlegi teszt üzemmódban az aktuális lejátszás hangerőjét
   // NEM állítjuk át, csak a logban és a kijelzőn módosul az érték.
