@@ -1,14 +1,24 @@
 # PlatformIO
 .pio/
+.pioenvs/
+build/
+.libdeps/
+
+# VSCode
 .vscode/
 
-# OS
+# macOS
 .DS_Store
-Thumbs.db
 
-# Logs / temp
-*.log
+# Editor swap/temp files
+*~
+*.swp
+*.swo
 
-# Secrets (ha van ilyen)
-.env
+# Python virtualenv
+venv/
+.env/
 
+# Binary / large files (ha vannak, ne kezeld verziókezelővel)
+*.bin
+*.zip

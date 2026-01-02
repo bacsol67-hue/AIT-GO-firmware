@@ -1,8 +1,8 @@
 #pragma once
 #include <stdint.h>
 
-// Rövid beep a beépített hangszórón (UI visszajelzés)
-void prompts_beep(uint16_t freq_hz, uint16_t duration_ms, uint8_t volume = 140);
+// rövid UI beep a belső hangszórón
+void prompts_beep(uint16_t freq_hz, uint16_t duration_ms, uint8_t volume);
 
 // blokkonkénti promptok
 void prompts_play_training_start();

@@ -12,6 +12,10 @@
 #include "ui.h"
 #include "state.h"
 #include "protocol.h" 
+#include "storage.h"
+#ifndef LOG_DIR
+#define LOG_DIR "/logs"
+#endif
 
 // -------------------------------------------------------------------
 // Állapot
@@ -19,7 +23,7 @@
 static AsyncWebServer* g_srv  = nullptr;
 static NetworkRole     g_role = NETWORK_ROLE_OFFLINE;
 static const char*     CLIENTS_FILE = "/clients.json";
-static const char*     kLogDir      = "/logs";
+
 // Kalibrációs fájlok létezésének cache-e, hogy ne kelljen
 // minden /api/status hívásnál LittleFS-t piszkálni.
 static bool g_calib_wired_exists = false;
@@ -98,8 +102,8 @@ static bool idInList(const std::vector<String>& ids, const String& id) {
 
 // /logs/* törlése (tréning progress / klienshez kötött naplók)
 static void purgeAllLogs() {
-  if (!LittleFS.exists(kLogDir)) return;
-  File root = LittleFS.open(kLogDir);
+  if (!LittleFS.exists(LOG_DIR)) return;
+  File root = LittleFS.open(LOG_DIR);
   if (!root) return;
 
   File f = root.openNextFile();
@@ -205,8 +209,14 @@ struct BodyBuf {
 };
 
 static const char* getCalibFileForCurrentOutput() {
-  // V3: csak vezetékes jack, egységes kalibrációs fájl
-  return "/calibration.json";
+  AudioOutputType t = audio_get_output_type();
+  if (t == OUTPUT_A2DP) {
+    // Bluetooth fejhallgató kalibráció
+    return "/calibration_bt.json";
+  } else {
+    // Vezetékes / I2S kalibráció
+    return "/calibration_wired.json";
+  }
 }
 
 // -------------------------------------------------------------------
@@ -355,11 +365,12 @@ static void handleStatus(AsyncWebServerRequest* req) {
   doc["role"] = (g_role == NETWORK_ROLE_TRAINER) ? "trainer"
                 : (g_role == NETWORK_ROLE_CLIENT ? "client" : "offline");
 
-  // Fejhallgató állapot (V3: csak vezetékes jack)
+  // Fejhallgató állapot
+  bool bt  = audio_is_bt_connected();
   bool hpw = audio_headphone_inserted();
-  doc["bt_connected"] = false;
-  doc["hp_inserted"]  = hpw;
-  doc["hp_connected"] = hpw;
+  doc["bt_connected"] = bt;             // BT link
+  doc["hp_inserted"]  = hpw;            // jack a Core2-ben
+  doc["hp_connected"] = (bt || hpw);    // bármelyik jó
   doc["playing"]      = audio_is_running();
 
   // Eszköz akkumulátor
@@ -375,8 +386,8 @@ static void handleStatus(AsyncWebServerRequest* req) {
   // mert az flash I/O és akadozást okozhat az audióban.
   // Ehelyett a kalibrációs POST mentéskor frissített cache-t használjuk.
   doc["calib_wired"] = g_calib_wired_exists;
-  doc["calib_bt"]    = false;
-  doc["calib_ready"] = g_calib_wired_exists;
+  doc["calib_bt"]    = g_calib_bt_exists;
+  doc["calib_ready"] = (g_calib_wired_exists || g_calib_bt_exists);
 
   // Aktív kliens az eszközön
   int activeIdx = state_get_active_client_idx();
@@ -399,7 +410,7 @@ static void handleFiles(AsyncWebServerRequest* req) {
   JsonArray arr = doc.createNestedArray("files");
 
   // Zene könyvtár(ak)
-  if (SD.begin()) {
+  if (storage_sd_begin()) {
     listAudioFiles(arr, "/musics");
     if (arr.size() == 0) listAudioFiles(arr, "/music");
   }
@@ -418,7 +429,7 @@ static void handlePlay(AsyncWebServerRequest* req) {
     // Ha nincs megadva, első fájl a listából
     DynamicJsonDocument tmp(8192);
     JsonArray arr = tmp.createNestedArray("files");
-    if (SD.begin()) {
+    if (storage_sd_begin()) {
       listAudioFiles(arr, "/musics");
       if (arr.size() == 0) listAudioFiles(arr, "/music");
     }
@@ -460,8 +471,28 @@ static void handleOutput(AsyncWebServerRequest* req, uint8_t* data,
     return;
   }
 
-  // Opcionális mező: percent (0..100)
-  int percent = doc["percent"] | -1;
+  // Opcionális mezők: type (wired/bt/auto) és percent (0..100)
+  bool        hasType = doc.containsKey("type");
+  const char* outType = hasType ? doc["type"].as<const char*>() : nullptr;
+  int         percent = doc["percent"] | -1;
+
+  // --- Kimeneti mód váltása CSAK akkor, ha type mezőt kaptunk ---
+  if (hasType && outType) {
+    if (strcmp(outType, "wired") == 0) {
+      // Vezetékes (I2S) kimenet kényszerítése
+      audio_set_output_mode(OUTPUT_I2S);
+    } else if (strcmp(outType, "bt") == 0) {
+      // Bluetooth kimenet kényszerítése
+      audio_set_output_mode(OUTPUT_A2DP);
+    } else {
+      // "auto" vagy ismeretlen string: jack érzékelés alapján döntünk
+      if (audio_has_wired_output()) {
+        audio_set_output_mode(OUTPUT_I2S);
+      } else {
+        audio_set_output_mode(OUTPUT_A2DP);
+      }
+    }
+  }
 
   // --- Hangerő beállítása 0..100% között ---
   if (percent >= 0 && percent <= 100) {
@@ -537,10 +568,11 @@ static void handleCalibPost(AsyncWebServerRequest* req,
     Serial.printf("[CALIB] Calibration saved to %s, %u bytes.\n",
                   s_path.c_str(), (unsigned)total);
 
-    // --- Kalibrációs cache frissítése (V3: egyetlen fájl) ---
-    if (s_path == "/calibration.json") {
+    // --- Kalibrációs cache frissítése ---
+    if (s_path == "/calibration_wired.json") {
       g_calib_wired_exists = true;
-      g_calib_bt_exists = false;
+    } else if (s_path == "/calibration_bt.json") {
+      g_calib_bt_exists = true;
     }
 
     sendJson(req, 200, "{\"ok\":true}");
@@ -785,8 +817,8 @@ void web_begin(AsyncWebServer* server) {
   // **LittleFS + kalibrációs cache + statikus UI**
   if (LittleFS.begin()) {
     // Kalibrációs fájlok létezésének egyszeri beolvasása
-    g_calib_wired_exists = LittleFS.exists("/calibration.json");
-    g_calib_bt_exists    = false;
+    g_calib_wired_exists = LittleFS.exists("/calibration_wired.json");
+    g_calib_bt_exists    = LittleFS.exists("/calibration_bt.json");
 
     // Statikus web UI kiszolgálása
     g_srv->serveStatic("/", LittleFS, "/").setDefaultFile("index.html");

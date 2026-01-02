@@ -2,6 +2,8 @@
 #include "ui.h"
 #include "state.h"
 #include "audio.h"
+#include "prompts.h"
+#include "storage.h"
 #include "time_mgr.h"
 
 #include <Arduino.h>
@@ -101,17 +103,12 @@ static time_t strip_to_local_day(time_t t) {
 static bool refresh_music_list_from_sd() {
   g_music_files.clear();
 
-  // Biztosítsuk, hogy az SD fel legyen csatolva (különben "File system is not mounted").
-  if (!audio_sd_begin()) {
-    proto_log("SD kartya nincs felcsatolva!");
+  if (!storage_sd_begin()) {
+    proto_log("SD kartya nincs felcsatolva (SD.begin FAIL)");
     return false;
   }
 
   File dir = SD.open("/musics");
-  if (!dir || !dir.isDirectory()) {
-    // FAT-on előfordulhat, hogy a mappa neve nagybetűs (MUSICS)
-    dir = SD.open("/MUSICS");
-  }
   if (!dir || !dir.isDirectory()) {
     proto_log("/musics konyvtar nem elerheto az SD-n!");
     return false;
@@ -293,6 +290,9 @@ void protocol_loop() {
     g_prev_audio_running     = false;
     g_pool_exhausted_logged  = false;
 
+    // Tréning befejezés prompt (belső hangszóró)
+    prompts_play_training_completed();
+
     protocol_apply_state(String(g_session_block_num) + ". trening befejezve", 0);
   }
 }
@@ -339,6 +339,9 @@ void protocol_handle_play() {
     protocol_apply_state("Nincs eleg zene a blokk indulashoz.", 0);
     return;
   }
+
+  // Tréning indító prompt (belső hangszóró)
+  prompts_play_training_start();
 
   // Első track indítása ebben a blokkban
   if (!start_next_track_in_block()) {

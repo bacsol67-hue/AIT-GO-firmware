@@ -16,8 +16,11 @@ void ui_on_playpause_touched();
 // A Play/Pause logika garantalja az exkluziv hasznalatot:
 // Pause -> zene leall (F), utana beep (H); Resume -> beep (H), utana zene (F).
 static void ui_safe_beep(uint16_t freq_hz = 2000, uint16_t duration_ms = 60, uint8_t volume = 140) {
-  // Beep kizárólag a beépített hangszórón (M5.Speaker),
-  // ne kapcsolgassuk a codec OUT1/OUT2-t, mert az sercegést okozhat a jack-en.
+  // (H) mód: a codec csak a beépített hangszóróra adjon jelet.
+  // A váltást az audio task végzi (queue-n), ezért röviden hagyunk időt rá.
+  audio_set_dac_output(AUDIO_DAC_OUT_SPEAKER);
+  delay(15);
+
   prompts_beep(freq_hz, duration_ms, volume);
 }
 
@@ -1196,10 +1199,12 @@ void ui_on_touch(int x, int y) {
         }
       } else {
         Serial.println("[UI] Ikon -> PLAY");
-        // (H) beep (csak belső hangszóró)
-        ui_safe_beep(2000, 60, 140);
+        // (H) beep
+        audio_set_dac_output(AUDIO_DAC_OUT_SPEAKER);
+        prompts_beep(2000, 60, 140);
 
-        // (F) zene (audio.cpp automatikusan a jack kimenetre routol)
+        // (F) zene
+        audio_set_dac_output(AUDIO_DAC_OUT_HEADPHONE);
         protocol_handle_play();
       }
 
@@ -1227,15 +1232,19 @@ void ui_on_touch(int x, int y) {
       Serial.println("[UI] Alsó BAL -> TOGGLE (PAUSE/RESUME)");
       const bool was_paused = protocol_is_session_paused();
       if (was_paused) {
-        // (H) beep (csak belső hangszóró), majd folytatás
-        ui_safe_beep(2000, 60, 140);
+        // (H) beepaudio_set_dac_output(AUDIO_DAC_OUT_SPEAKER);
+        prompts_beep(2000, 60, 140);
+
+        // (F) zene folytatás
+        audio_set_dac_output(AUDIO_DAC_OUT_HEADPHONE);
         protocol_handle_pause(); // RESUME
       } else {
         // (F) zene szünet
         protocol_handle_pause(); // PAUSE
 
-        // (H) beep (csak belső hangszóró)
-        ui_safe_beep(2000, 60, 140);
+        // (H) beep
+        audio_set_dac_output(AUDIO_DAC_OUT_SPEAKER);
+        prompts_beep(2000, 60, 140);
       }
       g_center_icon_last_path = nullptr;
       return;

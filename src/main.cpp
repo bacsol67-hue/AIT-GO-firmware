@@ -1,5 +1,6 @@
 #include <Arduino.h>
 #include <M5Unified.h>
+#include <Wire.h>
 #include <LittleFS.h>
 #include <ESPAsyncWebServer.h>
 #include <AsyncMqttClient.h>
@@ -14,6 +15,7 @@
 #include "state.h"
 #include "audio_commands.h"
 #include "time_mgr.h"
+#include "storage.h"
 
 AsyncWebServer   g_server(80);
 AsyncMqttClient  g_mqttClient;
@@ -29,6 +31,19 @@ static void init_filesystem_and_ui() {
   ui_set_state(UI_BOOTING);
 }
 
+static void i2c_scan_wire1() {
+  Serial.println("[I2C] Wire1 scan:");
+  int found = 0;
+  for (uint8_t addr = 1; addr < 127; ++addr) {
+    Wire1.beginTransmission(addr);
+    if (Wire1.endTransmission() == 0) {
+      Serial.printf("  - 0x%02X\n", addr);
+      ++found;
+    }
+  }
+  if (!found) Serial.println("  (no devices)  <-- I2C bus/pin gond");
+}
+
 void setup() {
   // KIVETTÜK: Serial.begin(115200);  <-- Ezt töröld vagy kommenteld ki!
   // Helyette bízzuk az M5-re, és adjunk neki időt.
@@ -36,12 +51,29 @@ void setup() {
   auto cfg = M5.config();
   cfg.serial_baudrate = 115200; // Biztosítjuk, hogy 115200 legyen
   // cfg.sync_system_time = false; // Ezt már tudjuk, hogy nem kell/nem jó ide
+
+  // FONTOS: ne indítsuk el az M5.Speaker-t, mert az korán lefoglalja az I2S0-t
+  // és ütközik a zene/prompt lejátszáshoz használt ESP8266Audio (AudioOutputI2S)
+  // pipeline-nal. A hangszórót (AMP) mi vezéreljük az AXP-on keresztül (audio.cpp).
+  cfg.internal_spk = false;
   
   M5.begin(cfg);
 
   // Adjunk 2 másodpercet, hogy a Soros Monitor "elkapja" a fonalat
   delay(2000); 
   Serial.println("\n[BOOT] AIT-GO-Core2 indul... (Serial OK)");
+
+  // I2C (Core2 belső busz): Core2-n az "internal" perifériák jellemzően Wire1-en
+  // lógnak (GPIO21/22). Ha ez nincs inicializálva, a Wire.cpp NULL TX puffer
+  // hibákat dob, és az ES8388/AXP/Jack-detekció elhasal.
+  bool i2c_ok = Wire1.begin(21, 22, 100000);
+  if (i2c_ok) Wire1.setClock(100000);
+  Serial.printf("[I2C] Wire1.begin(SDA=21,SCL=22) %s\n", i2c_ok ? "OK" : "FAIL");
+  if (i2c_ok) i2c_scan_wire1();
+
+  // M5Unified migrációs doksi alapján: ha a Power chipet/batteryt használjuk,
+  // érdemes külön meghívni. (Ez is I2C-t használ.)
+  M5.Power.begin();
 
   // Rendszeridő nullázása (a trükk, amit megbeszéltünk)
   struct timeval tv;
@@ -55,11 +87,15 @@ void setup() {
   state_begin();
   const DeviceConfig& devCfg = state_get_config();
 
-   audio_setup();
+  // SD kártya mount (hogy a /musics elérhető legyen a UI/PROTO számára is)
+  storage_sd_begin();
+
+  audio_setup();
   audioCommandQueue = xQueueCreate(8, sizeof(AudioCommand));
   if (!audioCommandQueue) {
     Serial.println("[AUDIO] Hiba: audioCommandQueue nem jött létre!");
   }
+  audio_start_core0_task(devCfg);
 
   // *** FONTOS VÁLTOZÁS ***
   // AudioTask → CORE0, közepes prioritással (4), hogy az async_tcp (CPU1) ne éhezzen ki.
@@ -160,14 +196,18 @@ void loop() {
     ui_update_time(hhmm, ymd);
   }
 
-  // --- Fejhallgató ikon (V3: csak vezetékes jack) ---
+  // --- Fejhallgató ikon (BT vagy bedugott jack) ---
   static bool   lastHp   = false;
   static int    lastBatt = -1000;
   static String lastName;
 
-  bool hp = audio_headphone_inserted();
-  int    batt = -1;
-  String name = hp ? "wired" : "";
+  bool bt      = audio_is_bt_connected();
+  bool wiredOk = audio_has_wired_output();
+  bool hp      = (bt || wiredOk);
+
+  int    batt = audio_get_headphone_battery();
+  String name = audio_get_bt_connected_name();
+  if (name.isEmpty() && wiredOk) name = "wired";
 
   if (hp != lastHp || batt != lastBatt || name != lastName) {
     ui_update_bt(hp, name, batt);
