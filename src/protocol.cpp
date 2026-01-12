@@ -3,6 +3,7 @@
 #include "state.h"
 #include "audio.h"
 #include "time_mgr.h"
+#include "prompt_player.h"
 
 #include <Arduino.h>
 #include <SD.h>
@@ -281,6 +282,21 @@ void protocol_loop() {
   if (elapsed_sec >= (uint32_t)SESSION_BLOCKLEN_SEC) {
     proto_log("Blokk lejart, leallitas.");
     audio_stop_playback();
+
+    // 3) Záró prompt a hangszórón (...)
+    {
+      const int b = g_session_block_num;
+      const char* wav = nullptr;
+      if (b >= 20) wav = "/prompts/training_completed_hu.wav";
+      else if (b % 2 == 1) wav = "/prompts/first_hearing_done_hu.wav";
+      else wav = "/prompts/today_done_hu.wav";
+
+      // Adjunk egy picit időt a fejhallgatós I2S/codec leállásnak.
+      delay(50);
+      proto_log(String("Zaro prompt (SPEAKER): ") + wav);
+      (void)prompt_play_wav_from_sd(wav);
+    }
+
     g_session_active = false;
     g_proto_state    = STATE_IDLE;
     g_pause_started_ms = 0;
@@ -339,6 +355,21 @@ void protocol_handle_play() {
     protocol_apply_state("Nincs eleg zene a blokk indulashoz.", 0);
     return;
   }
+
+  // 1) Nyitó prompt a beépített hangszórón.
+  // A prompt lejátszó a speaker erősítőt bekapcsolja, majd a lejátszás végén lekapcsolja,
+  // így a zene közben a hangszóró néma marad (ne sisteregjen).
+  {
+    const char* p = "/prompts/training_start_hu.wav";
+    Serial.printf("[PROMPT] Lejátszás (SPEAKER): %s\n", p);
+    if (!prompt_play_wav_from_sd(p)) {
+      Serial.println("[PROMPT] WARNING: training_start_hu.wav nem játszható le (SD/format/amp). Folytatom zenevel.");
+    }
+  }
+
+  // 2) A zene kizárólag a fejhallgatón szóljon.
+  //    (Ezzel együtt az I2S pinout is visszaáll a modulra.)
+  audio_set_dac_output(AUDIO_DAC_OUT_HEADPHONE);
 
   // Első track indítása ebben a blokkban
   if (!start_next_track_in_block()) {

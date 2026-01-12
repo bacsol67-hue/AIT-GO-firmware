@@ -59,6 +59,11 @@ bool prompts_play_file_blocking(const char* filename_in_prompts_dir)
   }
 
   Serial.printf("[PROMPT] Lejátszás (SPEAKER): %s\n", full);
+
+  // Prompt mindig a Core2 beépített hangszóróján szóljon:
+  // - DAC: OUT2 (SPEAKER)
+  // - I2S pinout: (12/0/2)
+  audio_set_dac_output(AUDIO_DAC_OUT_SPEAKER);
   audio_start_playback(full);
 
   // blokkoló várakozás a track végére

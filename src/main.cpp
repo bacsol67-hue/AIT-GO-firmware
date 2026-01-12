@@ -10,6 +10,7 @@
 #include "wifi_manager.h"
 #include "protocol.h"
 #include "audio.h"
+#include "prompt_player.h"
 #include "mqtt.h"
 #include "state.h"
 #include "audio_commands.h"
@@ -56,6 +57,8 @@ void setup() {
   const DeviceConfig& devCfg = state_get_config();
 
    audio_setup();
+  // Prompt lejátszó (M5.Speaker + speaker amp vezérlés)
+  prompt_setup();
   audioCommandQueue = xQueueCreate(8, sizeof(AudioCommand));
   if (!audioCommandQueue) {
     Serial.println("[AUDIO] Hiba: audioCommandQueue nem jött létre!");
