@@ -177,6 +177,21 @@ static int  g_cd_cell_y    = 0;
 static int  g_cd_cell_h    = 0;
 static char g_cd_last[6]   = {0};  // "MM:SS"
 
+// READY képernyő: nagy narancs visszaszámláló (30:00 / várakozás) részleges frissítéséhez
+static bool     g_ready_cd_rect_ready = false;
+static int      g_ready_cd_band_y = 0;
+static int      g_ready_cd_h      = 0;
+static int      g_ready_cd_cx     = 0;
+static int      g_ready_cd_cy     = 0;
+static int      g_ready_cd_cell_x[8] = {0};
+static int      g_ready_cd_cell_w[8] = {0};
+static int      g_ready_cd_len       = 0;
+static char     g_ready_cd_last[9]   = {0}; // "HH:MM" (tartalék méret)
+static ProtoStartGate g_ready_gate_last = PROTO_GATE_OK;
+static int      g_ready_next_block_last = 0;
+static String   g_ready_line2_last = "";
+static uint32_t g_last_ready_tick_ms = 0;
+
 static bool   g_mqtt_connected = false;
 static bool   g_mqtt_active    = false;
 
@@ -215,6 +230,18 @@ static int  g_center_icon_w = 0;
 static int  g_center_icon_h = 0;
 static bool g_center_icon_hit_valid = false;
 static const char* g_center_icon_last_path = nullptr;
+
+// Hangerő +/- gombok a play/pause sorban (V3.0)
+static int  g_vol_minus_x = 0;
+static int  g_vol_minus_y = 0;
+static int  g_vol_minus_w = 0;
+static int  g_vol_minus_h = 0;
+static int  g_vol_plus_x  = 0;
+static int  g_vol_plus_y  = 0;
+static int  g_vol_plus_w  = 0;
+static int  g_vol_plus_h  = 0;
+static bool g_vol_btns_hit_valid = false;
+
 
 
 static const int LCD_W = 320;
@@ -351,24 +378,30 @@ static void draw_training_overlay_minimal() {
 
   // Aktív kliens + tréning blokk meghatározása
   String name = "Nincs kliens";
-  int block   = 1;
+  int block   = 0;
 
+  // Először a státuszból próbáljuk (ez a jelenlegi blokk sorszáma): "3. tréning ..."
+  {
+    int dot = g_train_status_line.indexOf('.');
+    if (dot > 0) {
+      int maybe = g_train_status_line.substring(0, dot).toInt();
+      if (maybe > 0) block = maybe;
+    }
+  }
+
+  // Ha nincs értelmezhető státusz, akkor jöhet a log (utolsó befejezett blokk)
   int idx = state_get_active_client_idx();
   if (idx >= 0) {
     AitClient client;
     if (state_get_client((size_t)idx, client)) {
       name = client.name;
-      TrainingLog log;
-      if (state_load_training_log(client.id, log) && log.last_completed_block > 0) {
-        block = log.last_completed_block;
+      if (block <= 0) {
+        TrainingLog log;
+        if (state_load_training_log(client.id, log) && log.last_completed_block > 0) {
+          block = log.last_completed_block;
+        }
       }
     }
-  }
-
-  // Fallback: ha a log nem ad blokkot, próbáljuk a státuszból (pl. "3. tréning ...")
-  if (block <= 0) {
-    int dot = g_train_status_line.indexOf('.');
-    if (dot > 0) block = g_train_status_line.substring(0, dot).toInt();
   }
   if (block <= 0) block = 1;
 
@@ -400,6 +433,86 @@ static void format_mmss(int total_sec, char* out, size_t out_sz) {
   int mm = total_sec / 60;
   int ss = total_sec % 60;
   snprintf(out, out_sz, "%02d:%02d", mm, ss);
+}
+
+static void format_hhmm(int total_sec, char* out, size_t out_sz) {
+  if (total_sec < 0) total_sec = 0;
+  // HH:MM kijelzésnél felfelé kerekítjük a perceket, hogy 1..59 sec esetén is 00:01 látszódjon.
+  int total_min = (total_sec + 59) / 60;
+  int hh = total_min / 60;
+  int mm = total_min % 60;
+  snprintf(out, out_sz, "%02d:%02d", hh, mm);
+}
+// READY képernyő: a nagy narancs visszaszámláló cellageometriájának (re)kalkulálása
+static void ready_prepare_countdown_geometry(const char* s) {
+  if (!s) { g_ready_cd_len = 0; return; }
+
+  auto& d = M5.Display;
+  d.setFont(&fonts::DejaVu40);
+  d.setTextSize(1);
+
+  int len = (int)strlen(s);
+  if (len > 8) len = 8;
+  g_ready_cd_len = len;
+
+  int w[8] = {0};
+  int total = 0;
+  for (int i = 0; i < len; ++i) {
+    char ch[2] = { s[i], 0 };
+    w[i] = d.textWidth(ch);
+    if (w[i] < 1) w[i] = d.textWidth("0");
+    total += w[i];
+  }
+
+  int x = g_ready_cd_cx - (total / 2);
+  for (int i = 0; i < len; ++i) {
+    g_ready_cd_cell_x[i] = x;
+    g_ready_cd_cell_w[i] = w[i];
+    x += w[i];
+  }
+}
+
+static void draw_ready_countdown_tick(const char* s) {
+  if (!g_ready_cd_rect_ready || !s) return;
+
+  int len = (int)strlen(s);
+  if (len > 8) len = 8;
+
+  auto& d = M5.Display;
+  d.setFont(&fonts::DejaVu40);
+  d.setTextSize(1);
+  d.setTextDatum(textdatum_t::middle_center);
+
+  uint16_t orange = d.color565(255, 140, 0);
+  d.setTextColor(orange, TFT_BLACK);
+
+  // Hosszváltozás / első rajz: egyszerűen újrarajzoljuk a teljes sávot.
+  if (g_ready_cd_len != len || g_ready_cd_last[0] == 0) {
+    d.fillRect(0, g_ready_cd_band_y, LCD_W, g_ready_cd_h, TFT_BLACK);
+    d.drawString(s, g_ready_cd_cx, g_ready_cd_cy);
+    d.setTextDatum(top_left);
+
+    strncpy(g_ready_cd_last, s, sizeof(g_ready_cd_last) - 1);
+    g_ready_cd_last[sizeof(g_ready_cd_last) - 1] = 0;
+    g_ready_cd_len = len;
+    ready_prepare_countdown_geometry(s);
+    return;
+  }
+
+  // Csak a változó karakter cellákat frissítjük (villogás nélkül)
+  d.startWrite();
+  for (int i = 0; i < len; ++i) {
+    if (g_ready_cd_last[i] == s[i]) continue;
+
+    d.fillRect(g_ready_cd_cell_x[i], g_ready_cd_band_y, g_ready_cd_cell_w[i], g_ready_cd_h, TFT_BLACK);
+    char ch[2] = { s[i], 0 };
+    d.drawString(ch, g_ready_cd_cell_x[i] + (g_ready_cd_cell_w[i] / 2), g_ready_cd_cy);
+  }
+  d.endWrite();
+
+  d.setTextDatum(top_left);
+  strncpy(g_ready_cd_last, s, sizeof(g_ready_cd_last) - 1);
+  g_ready_cd_last[sizeof(g_ready_cd_last) - 1] = 0;
 }
 
 static void draw_training_center_countdown_tick() {
@@ -555,6 +668,33 @@ void draw_training_center_and_title
   g_center_icon_hit_valid = true;
   g_center_icon_last_path = iconPath;
 
+  // --- V3.0: hangerő - / + gombok a play/pause sorban (bal/jobb) ---
+  {
+    const int BTN_SZ = 56;
+    int btnY = iconY + (ICON_SZ - BTN_SZ) / 2;
+    int minusX = 16;
+    int plusX  = LCD_W - BTN_SZ - 16;
+
+    g_vol_minus_x = minusX;
+    g_vol_minus_y = btnY;
+    g_vol_minus_w = BTN_SZ;
+    g_vol_minus_h = BTN_SZ;
+    g_vol_plus_x  = plusX;
+    g_vol_plus_y  = btnY;
+    g_vol_plus_w  = BTN_SZ;
+    g_vol_plus_h  = BTN_SZ;
+    g_vol_btns_hit_valid = true;
+
+    // Csak a jelölés: '-' és '+'
+    d.setFont(&fonts::DejaVu40);
+    d.setTextSize(1);
+    d.setTextDatum(textdatum_t::middle_center);
+    d.setTextColor(TFT_WHITE, TFT_BLACK);
+    d.drawString("-", minusX + BTN_SZ / 2, btnY + BTN_SZ / 2);
+    d.drawString("+", plusX  + BTN_SZ / 2, btnY + BTN_SZ / 2);
+    d.setTextDatum(textdatum_t::top_left);
+  }
+
   d.setTextDatum(textdatum_t::top_left);
 }
 
@@ -592,11 +732,18 @@ void ui_ensure_log_reset_for_active_client() {
     if (!state_get_client(idx, client)) return;
     TrainingLog log;
     bool hasLog = state_load_training_log(client.id, log);
+
+  // V3.0: alap hangerő-eltolás +5.0 dB (ha még nem volt beállítva)
+  bool fresh = (log.last_completed_block == 0 && log.last_block_timestamp == 0 && log.blocks_on_last_day == 0);
+  if (hasLog && fresh && log.volume_offset_db_x10 == 0) {
+    log.volume_offset_db_x10 = 50;
+    state_save_training_log(client.id, log);
+  }
     if (!hasLog || log.last_completed_block >= 20 || log.last_completed_block < 0) {
         log.last_completed_block = 0;
         log.last_block_timestamp = 0;
         log.blocks_on_last_day   = 0;
-        log.volume_offset_db_x10 = 0;
+        log.volume_offset_db_x10 = 50;
         state_save_training_log(client.id, log);
     }
 }
@@ -613,12 +760,6 @@ static void refresh_wifi_icon() {
 }
 
 static void refresh_hp_icon() {
-  // TRÉNING KÖZBEN NEM RAJZOLUNK!
-  if (g_train_remaining > 0) {
-    g_dirty = true;
-    return;
-  }
-
   clear_icon_rect(POS_HP_X, POS_HP_Y);
   draw_png_display(g_bt_ok ? ICON_HP_ON : ICON_HP_OFF, POS_HP_X, POS_HP_Y);
 }
@@ -721,7 +862,7 @@ static void draw_center_clock_big() {
 
 
 // --- Kliens alsó sáv (B/C képernyő) ---
-static void draw_client_bottom_bar(const AitClient& client, uint8_t block_num, bool done) {
+static void draw_client_bottom_bar(const AitClient& client, const String& line2) {
   const int barH = CLIENT_BAR_H;
   const int barY = LCD_H - barH;
 
@@ -730,12 +871,7 @@ static void draw_client_bottom_bar(const AitClient& client, uint8_t block_num, b
   String line1 = client.name;
   if (line1.length() > 28) line1 = line1.substring(0, 28) + "...";
 
-  String line2;
-  if (done) {
-    line2 = String("Blokk: 20 / 20");
-  } else {
-    line2 = String("Blokk: ") + String((unsigned)block_num) + " / 20";
-  }
+  // line2-t a hívó állítja össze (pl. "Blokk: 3 / 20 | Várj: 2:15")
 
   // stabil TTF baseline
   ui_draw_text_ttf_left(10, barY + 12, 20, line1, TFT_WHITE, TFT_BLACK);
@@ -768,16 +904,52 @@ static void draw_ready_screen_static(const AitClient& client, uint8_t next_block
   M5.Display.drawString("30:00", centerX, cdY);
   M5.Display.setTextDatum(textdatum_t::top_left);
 
+  // READY nagy narancs visszaszámláló részleges frissítés inicializálása
+  g_ready_cd_rect_ready = true;
+  g_ready_cd_band_y = clear_top;
+  g_ready_cd_h      = cd_h;
+  g_ready_cd_cx     = centerX;
+  g_ready_cd_cy     = cdY;
+  strncpy(g_ready_cd_last, "30:00", sizeof(g_ready_cd_last) - 1);
+  g_ready_cd_last[sizeof(g_ready_cd_last) - 1] = 0;
+  g_ready_cd_len = 5;
+  ready_prepare_countdown_geometry(g_ready_cd_last);
+  g_last_ready_tick_ms = millis();
+
   // Ikon a szám alatt
   const int ICON_SZ = 64;
   int iconY = clear_top + cd_h;
   const int iconMaxY = clear_bottom - ICON_SZ;
   if (iconY > iconMaxY) iconY = iconMaxY;
 
+  int waitSec = 0;
+  int nb = 0;
+  ProtoStartGate gate = protocol_check_start_gate(&waitSec, &nb);
+
+  // Várakozás esetén a visszaszámláló kerüljön a 30:00 helyére (nagy narancs számokkal).
+  char cdBuf[16];
+  const char* cdText = "30:00";
+  if (gate == PROTO_GATE_WAIT_3H || gate == PROTO_GATE_DAILY_LIMIT) {
+    format_hhmm(waitSec, cdBuf, sizeof(cdBuf));
+    cdText = cdBuf;
+  } else if (gate == PROTO_GATE_TIME_NOT_READY) {
+    cdText = "--:--";
+  }
+  if (strcmp(g_ready_cd_last, cdText) != 0) {
+    draw_ready_countdown_tick(cdText);
+  }
+  g_ready_gate_last = gate;
+  g_ready_next_block_last = next_block;
+
   const char* iconPath = ICON64_PLAY;
-  bool hpConnected = audio_headphone_inserted();
-  if (!hpConnected) {
+  if (gate == PROTO_GATE_NO_HEADPHONE) {
     iconPath = ICON64_HP;
+  } else if (gate == PROTO_GATE_WAIT_3H) {
+    iconPath = ICON64_WAIT;
+  } else if (gate == PROTO_GATE_DAILY_LIMIT) {
+    iconPath = ICON64_WAIT;
+  } else if (gate == PROTO_GATE_TIME_NOT_READY) {
+    iconPath = ICON64_WARNING;
   } else {
     iconPath = ICON64_PLAY;
   }
@@ -797,7 +969,18 @@ static void draw_ready_screen_static(const AitClient& client, uint8_t next_block
   g_center_icon_hit_valid = true;
   g_center_icon_last_path = iconPath;
 
-  draw_client_bottom_bar(client, next_block, false);
+  // Alsó sor (kliens név + blokk / szabály információ)
+  String line2 = String("Blokk: ") + String((unsigned)next_block) + " / 20";
+  if (gate == PROTO_GATE_WAIT_3H) {
+    line2 += " | Szünet";
+  } else if (gate == PROTO_GATE_DAILY_LIMIT) {
+    line2 += " | Mai limit: 2/2";
+  } else if (gate == PROTO_GATE_TIME_NOT_READY) {
+    line2 += " | Idő szinkron...";
+  }
+
+  draw_client_bottom_bar(client, line2);
+  g_ready_line2_last = line2;
 }
 
 static void draw_done_screen_static(const AitClient& client) {
@@ -844,7 +1027,7 @@ static void draw_done_screen_static(const AitClient& client) {
   g_center_icon_hit_valid = false; // DONE képernyőn ne legyen érinthető
   g_center_icon_last_path = iconPath;
 
-  draw_client_bottom_bar(client, 20, true);
+  draw_client_bottom_bar(client, String("Blokk: 20 / 20"));
 }
 
 // Összes releváns rész újrarajzolása (nem törlünk teljes képernyőt)
@@ -852,6 +1035,15 @@ static void draw_done_screen_static(const AitClient& client) {
 static void ui_redraw_all_immediate() {
   // teljes képernyő törlés csak akkor, amikor tényleg kell (g_dirty)
   M5.Display.fillRect(0, 0, LCD_W, LCD_H, TFT_BLACK);
+
+  // READY countdown state reset (ne maradjon aktív más képernyőkön)
+  g_ready_cd_rect_ready = false;
+  g_ready_cd_len = 0;
+  g_ready_cd_last[0] = 0;
+  g_ready_gate_last = PROTO_GATE_OK;
+  g_ready_next_block_last = 0;
+  g_ready_line2_last = "";
+  g_last_ready_tick_ms = 0;
 
   // Topbar ikonok
   refresh_wifi_icon();
@@ -941,6 +1133,20 @@ void ui_loop() {
   uint32_t now = millis();
   bool training_active = (g_train_remaining > 0);
 
+  // --- Fejhallgató ikon debounce (jack kihúzásnál) ---
+  // ui_update_bt(false) csak "pending"-re állít, hogy egy-egy átmeneti I2C/Wire hiba
+  // ne villogtassa az ikont. Itt érvényesítjük a kikapcsolást rövid késleltetéssel.
+  if (g_bt_pending_off) {
+    static constexpr uint32_t HP_OFF_DEBOUNCE_MS = 350;
+    if ((uint32_t)(now - g_bt_off_since) >= HP_OFF_DEBOUNCE_MS) {
+      g_bt_pending_off = false;
+      if (g_bt_ok) {
+        g_bt_ok = false;
+        refresh_hp_icon();
+      }
+    }
+  }
+
   if (!training_active) {
     // --- NINCS TRÉNING ---
     // Reseteljük a tréninghez kapcsolódó változókat.
@@ -991,18 +1197,76 @@ void ui_loop() {
 
 
 // --- CENTER ICON POLL (READY/TRAINING) ---
-// READY módban: ha bedugják/kihúzzák a jack-et, frissítsük az ikont villogás nélkül.
+// READY módban: szabályok szerint (PLAY / homokóra / figyelmeztetés / fejhallgató)
+// frissítsük az ikont villogás nélkül, és a várakozási visszaszámlálót 1 Hz-en csak a szám sávjában.
 if (!training_active) {
   int activeIdx = state_get_active_client_idx();
-  if (activeIdx >= 0 && g_center_icon_hit_valid) {
-    const char* want = ICON64_PLAY;
-    if (!audio_headphone_inserted()) want = ICON64_HP;
-    // READY-ben nincs pause
-    if (g_center_icon_last_path != want) {
-      // csak ikon terület törlés + újrarajz
-      M5.Display.fillRect(g_center_icon_x, g_center_icon_y, g_center_icon_w, g_center_icon_h, TFT_BLACK);
-      draw_png_display(want, g_center_icon_x, g_center_icon_y);
-      g_center_icon_last_path = want;
+  if (activeIdx >= 0) {
+    int waitSec = 0;
+    int nb = 0;
+    ProtoStartGate gate = protocol_check_start_gate(&waitSec, &nb);
+
+    // 1) Középső ikon frissítése (villogás nélkül)
+    if (g_center_icon_hit_valid) {
+      const char* want = ICON64_PLAY;
+      if (gate == PROTO_GATE_NO_HEADPHONE) {
+        want = ICON64_HP;
+      } else if (gate == PROTO_GATE_WAIT_3H) {
+        want = ICON64_WAIT;
+      } else if (gate == PROTO_GATE_DAILY_LIMIT) {
+        want = ICON64_WAIT;
+      } else if (gate == PROTO_GATE_TIME_NOT_READY) {
+        want = ICON64_WARNING;
+      } else {
+        want = ICON64_PLAY;
+      }
+
+      if (g_center_icon_last_path != want) {
+        M5.Display.fillRect(g_center_icon_x, g_center_icon_y, g_center_icon_w, g_center_icon_h, TFT_BLACK);
+        draw_png_display(want, g_center_icon_x, g_center_icon_y);
+        g_center_icon_last_path = want;
+      }
+    }
+
+    // 2) READY nagy narancs visszaszámláló frissítése (1 Hz, csak a szám sávja)
+    uint32_t nowms = millis();
+    if (nowms - g_last_ready_tick_ms >= 900) {
+      g_last_ready_tick_ms = nowms;
+
+      char cdBuf[16];
+      const char* cdText = "30:00";
+      if (gate == PROTO_GATE_WAIT_3H || gate == PROTO_GATE_DAILY_LIMIT) {
+        format_hhmm(waitSec, cdBuf, sizeof(cdBuf));
+        cdText = cdBuf;
+      } else if (gate == PROTO_GATE_TIME_NOT_READY) {
+        cdText = "--:--";
+      }
+
+      if (strcmp(g_ready_cd_last, cdText) != 0) {
+        draw_ready_countdown_tick(cdText);
+      }
+    }
+
+    // 3) Alsó sáv frissítése, ha a gate / következő blokk változott (ritka)
+    if (gate != g_ready_gate_last || nb != g_ready_next_block_last) {
+      AitClient client;
+      if (state_get_client((size_t)activeIdx, client)) {
+        String line2 = String("Blokk: ") + String((unsigned)nb) + " / 20";
+        if (gate == PROTO_GATE_WAIT_3H) {
+          line2 += " | Szünet";
+        } else if (gate == PROTO_GATE_DAILY_LIMIT) {
+          line2 += " | Mai limit: 2/2";
+        } else if (gate == PROTO_GATE_TIME_NOT_READY) {
+          line2 += " | Idő szinkron...";
+        }
+
+        if (line2 != g_ready_line2_last) {
+          draw_client_bottom_bar(client, line2);
+          g_ready_line2_last = line2;
+        }
+      }
+      g_ready_gate_last = gate;
+      g_ready_next_block_last = nb;
     }
   }
 } else {
@@ -1068,6 +1332,11 @@ void ui_update_time(const String& hhmm, const String& ymd) {
     if (activeIdx < 0 && g_ui_state == UI_IDLE) {
       clear_time_rect();
       draw_center_clock_big();
+    } else if (activeIdx >= 0) {
+      // Aktív kliensnél NEM csinálunk teljes redraw-t másodpercenként.
+      // A READY visszaszámlálót (30:00 / várakozás / holnap) a ui_loop() 1 Hz-en,
+      // csak a szám sávjában frissíti (villogás nélkül).
+      // (Ha a kliensváltás / tréning állapot változik, úgyis g_dirty lesz.)
     }
   }
 }
@@ -1165,6 +1434,25 @@ void ui_on_touch(int x, int y) {
 
   const bool training_active = (g_train_remaining > 0);
 
+  // V3.0: hangerő -/+ a play/pause sorban
+  if (training_active && g_vol_btns_hit_valid) {
+    const int PAD = 12;
+    // '-'
+    if (x >= (g_vol_minus_x - PAD) && x < (g_vol_minus_x + g_vol_minus_w + PAD) &&
+        y >= (g_vol_minus_y - PAD) && y < (g_vol_minus_y + g_vol_minus_h + PAD)) {
+      Serial.println("[UI] Volume -1 dB (-)");
+      protocol_adjust_volume_offset(-10);
+      return;
+    }
+    // '+'
+    if (x >= (g_vol_plus_x - PAD) && x < (g_vol_plus_x + g_vol_plus_w + PAD) &&
+        y >= (g_vol_plus_y - PAD) && y < (g_vol_plus_y + g_vol_plus_h + PAD)) {
+      Serial.println("[UI] Volume +1 dB (+)");
+      protocol_adjust_volume_offset(+10);
+      return;
+    }
+  }
+
   // 1) Középső ikon hitbox (B és tréning képernyőn)
   if (g_center_icon_hit_valid) {
     const int HIT_PAD = 18;
@@ -1196,6 +1484,18 @@ void ui_on_touch(int x, int y) {
         }
       } else {
         Serial.println("[UI] Ikon -> PLAY");
+
+        // A) Szabályok: napi limit + 3 óra szünet. Ha tiltás van, ne indítsunk.
+        int waitSec = 0;
+        int nb = 0;
+        ProtoStartGate gate = protocol_check_start_gate(&waitSec, &nb);
+        if (gate != PROTO_GATE_OK) {
+          // diszkrét "nem" csippanás
+          ui_safe_beep(800, 50, 120);
+          g_dirty = true;
+          return;
+        }
+
         // (H) beep (csak belső hangszóró)
         ui_safe_beep(2000, 60, 140);
 
@@ -1209,45 +1509,14 @@ void ui_on_touch(int x, int y) {
     }
   }
 
-  // 2) Tréning közben: alsó sáv 3 részre osztva (hangerő)
+  // 2) Tréning közben: az alsó sáv NEM érinthető (V3.0: gombok a középső sorban)
   int h = M5.Display.height();
-  int w = M5.Display.width();
   const int BAR_H  = 40;
   int bar_y0 = h - BAR_H;
-
   if (training_active && y >= bar_y0) {
-    int third = w / 3;
-
-    if (x < third) {
-      // BAL harmad – Play/Pause toggle
-      if (!audio_headphone_inserted()) {
-        Serial.println("[UI] Alsó BAL: nincs vezetékes fejhallgató");
-        return;
-      }
-      Serial.println("[UI] Alsó BAL -> TOGGLE (PAUSE/RESUME)");
-      const bool was_paused = protocol_is_session_paused();
-      if (was_paused) {
-        // (H) beep (csak belső hangszóró), majd folytatás
-        ui_safe_beep(2000, 60, 140);
-        protocol_handle_pause(); // RESUME
-      } else {
-        // (F) zene szünet
-        protocol_handle_pause(); // PAUSE
-
-        // (H) beep (csak belső hangszóró)
-        ui_safe_beep(2000, 60, 140);
-      }
-      g_center_icon_last_path = nullptr;
-      return;
-    } else if (x < 2 * third) {
-      Serial.println("[UI] Alsó sáv KÖZÉP – Volume -1 dB");
-      protocol_adjust_volume_offset(-10);
-    } else {
-      Serial.println("[UI] Alsó sáv JOBB – Volume +1 dB");
-      protocol_adjust_volume_offset(+10);
-    }
     return;
   }
+
 }
 
 // Play/Pause logika (ikon / alsó BAL)

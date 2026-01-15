@@ -56,6 +56,8 @@ void audio_release_output();
 
 // Hangerő százalék (0..100)
 void audio_set_volume_percent(uint8_t percent);
+// Hangerő csatornánként (0..100) – bal/jobb
+void audio_set_volume_lr_percent(uint8_t left_percent, uint8_t right_percent);
 
 // Notch filter beállítás (DSP később; jelenleg csak állapotot tárolunk)
 void audio_set_notch_filters(const bool filters[6]);

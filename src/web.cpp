@@ -3,6 +3,7 @@
 #include <Arduino.h>
 #include <LittleFS.h>
 #include <ArduinoJson.h>
+#include <math.h>
 #include <vector>
 #include <SD.h>
 #include <ESPAsyncWebServer.h>
@@ -541,6 +542,8 @@ static void handleCalibPost(AsyncWebServerRequest* req,
     if (s_path == "/calibration.json") {
       g_calib_wired_exists = true;
       g_calib_bt_exists = false;
+      // A dB->% konverzió cache-e innen olvas: érvénytelenítsük, hogy a friss görbét használja.
+      state_calibration_invalidate();
     }
 
     sendJson(req, 200, "{\"ok\":true}");
@@ -646,19 +649,20 @@ static void handleSessionStart(AsyncWebServerRequest* req,
   state_add_or_update_client(client);    // clients.json frissítés
   state_set_active_client(clientIdx);    // active.txt frissítés
 
-  // --- Blokk meghatározása (1..20) ---
+    // Tréning log betöltése
+  TrainingLog log;
+  state_load_training_log(client.id, log);
+
+// --- Blokk meghatározása (1..20) ---
   int blockReq = doc["block"] | 0;
   uint8_t blockNo = 1; // 1-based
   if (blockReq >= 1 && blockReq <= 20) {
     blockNo = (uint8_t)blockReq;
   } else {
-    TrainingLog log;
-    if (state_load_training_log(client.id, log)) {
-      if (log.last_completed_block >= 1 && log.last_completed_block < 20) {
-        blockNo = (uint8_t)(log.last_completed_block + 1);
-      } else if (log.last_completed_block >= 20) {
-        blockNo = 20;
-      }
+    if (log.last_completed_block >= 1 && log.last_completed_block < 20) {
+      blockNo = (uint8_t)(log.last_completed_block + 1);
+    } else if (log.last_completed_block >= 20) {
+      blockNo = 20;
     }
   }
   uint8_t blockIndex = blockNo - 1;
@@ -673,19 +677,43 @@ static void handleSessionStart(AsyncWebServerRequest* req,
   }
   audio_set_notch_filters(filters);
 
-  // --- Hangerő beállítás (opcionális, percent) ---
-  int percent = doc["percent"] | -1;
-  if (percent >= 0 && percent <= 100) {
-    audio_set_volume_percent((uint8_t)percent);
-    Serial.printf("[WEB] session_start: client=%s block=%u percent=%d\n",
-                  client.id.c_str(), (unsigned)blockNo, percent);
+  // --- Hangerő beállítás ---
+  // 1) ha percentL/percentR jön: csatornánként
+  // 2) ha csak percent jön (legacy): mindkét csatornára ugyanaz
+  // 3) ha nincs explicit percent: tréningterv (vl/vr dB) + kalibráció -> % csatornánként
+  int percent  = doc["percent"]  | -1;
+  int percentL = doc["percentL"] | -1;
+  int percentR = doc["percentR"] | -1;
+
+  if (percentL >= 0 && percentL <= 100 && percentR >= 0 && percentR <= 100) {
+  audio_set_volume_lr_percent((uint8_t)percentL, (uint8_t)percentR);
+  Serial.printf("[WEB] session_start: client=%s block=%u percentLR=%d/%d\n",
+                client.id.c_str(), (unsigned)blockNo, percentL, percentR);
+  } else if (percent >= 0 && percent <= 100) {
+  audio_set_volume_lr_percent((uint8_t)percent, (uint8_t)percent);
+  Serial.printf("[WEB] session_start: client=%s block=%u percent=%d (legacy)\n",
+                client.id.c_str(), (unsigned)blockNo, percent);
   } else {
-    Serial.printf("[WEB] session_start: client=%s block=%u (no explicit percent)\n",
-                  client.id.c_str(), (unsigned)blockNo);
-  }
+  // Planból számoljuk (vl/vr dB + globális offset)
+  float off = (float)log.volume_offset_db_x10 / 10.0f;
+  float dbL = s.vl + off;
+  float dbR = s.vr + off;
+  float pLf = state_db_to_percent(dbL);
+  float pRf = state_db_to_percent(dbR);
+  if (!isfinite(pLf)) pLf = 0;
+  if (!isfinite(pRf)) pRf = 0;
+  int pL = (int)lroundf(pLf);
+  int pR = (int)lroundf(pRf);
+  if (pL < 0) pL = 0; if (pL > 100) pL = 100;
+  if (pR < 0) pR = 0; if (pR > 100) pR = 100;
+
+  audio_set_volume_lr_percent((uint8_t)pL, (uint8_t)pR);
+
+  Serial.printf("[WEB] session_start: client=%s block=%u plan dB L=%.1f R=%.1f (off=%.1f) -> %% L=%d R=%d\n",
+                client.id.c_str(), (unsigned)blockNo, s.vl, s.vr, off, pL, pR);
+}
 
   // --- Fájlnév meghatározása (még NEM indítjuk el) ---
-    // --- Fájlnév meghatározása (még NEM indítjuk el közvetlenül innen) ---
   String file = doc["file"] | "";
   if (file.isEmpty()) {
     // alap: fehérzaj, ugyanaz mint kalibrációnál

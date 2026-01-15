@@ -6,6 +6,106 @@
 #include <LittleFS.h>
 #include <ArduinoJson.h>
 #include <vector>
+#include <algorithm>
+
+
+// --- Kalibráció (dB <-> % görbe) ---------------------------------------------
+// Formátum: /calibration.json = [ { "db": 55, "percent": 35 }, ... ]
+struct CalibPoint {
+  float db = 0.0f;
+  float percent = 0.0f;
+};
+
+static CalibPoint g_calib_pts[32];
+static int        g_calib_n = 0;
+// true csak akkor, ha SIKERESEN be lett töltve a görbe.
+static bool       g_calib_loaded = false;
+
+static void calib_clear() {
+  g_calib_n = 0;
+  g_calib_loaded = false;
+}
+
+static bool calib_load_from_fs() {
+  // Csak akkor jelöljük betöltöttnek, ha tényleg sikerült.
+  g_calib_n = 0;
+  g_calib_loaded = false;
+
+  // LittleFS-t a firmware már mountolja state_begin() során.
+  // Itt csak olvasunk és létezésre ellenőrzünk, hogy ne dobáljon VFS hibát hiányzó fájlnál.
+  if (!LittleFS.exists("/calibration.json")) return false;
+  File f = LittleFS.open("/calibration.json", "r");
+  if (!f) return false;
+
+  String body = f.readString();
+  f.close();
+  if (!body.length()) return false;
+
+  DynamicJsonDocument doc(2048);
+  auto err = deserializeJson(doc, body);
+  if (err) return false;
+  if (!doc.is<JsonArray>()) return false;
+
+  JsonArray arr = doc.as<JsonArray>();
+  for (JsonVariant v : arr) {
+    if (!v.is<JsonObject>()) continue;
+    float db = v["db"] | NAN;
+    float pc = v["percent"] | NAN;
+    if (!isfinite(db) || !isfinite(pc)) continue;
+    if (g_calib_n >= (int)(sizeof(g_calib_pts) / sizeof(g_calib_pts[0]))) break;
+    if (pc < 0) pc = 0;
+    if (pc > 100) pc = 100;
+    g_calib_pts[g_calib_n].db = db;
+    g_calib_pts[g_calib_n].percent = pc;
+    g_calib_n++;
+  }
+
+  if (g_calib_n <= 0) return false;
+
+  std::sort(g_calib_pts, g_calib_pts + g_calib_n,
+            [](const CalibPoint& a, const CalibPoint& b){ return a.db < b.db; });
+
+  g_calib_loaded = true;
+  return true;
+}
+
+// dB -> százalék (0..100) lineáris interpolációval; ha nincs kalibráció: fallback 40..85 dB -> 0..100%
+float state_db_to_percent(float targetDb) {
+  if (!isfinite(targetDb)) return NAN;
+
+  // Lusta betöltés: első híváskor próbáljuk meg a fájlból betölteni.
+  if (!g_calib_loaded) {
+    (void)calib_load_from_fs();
+  }
+
+  if (g_calib_n <= 0) {
+    const float MIN_DB = 40.0f;
+    const float MAX_DB = 85.0f;
+    if (targetDb <= MIN_DB) return 0.0f;
+    if (targetDb >= MAX_DB) return 100.0f;
+    return (targetDb - MIN_DB) * 100.0f / (MAX_DB - MIN_DB);
+  }
+
+  if (targetDb <= g_calib_pts[0].db) return g_calib_pts[0].percent;
+  if (targetDb >= g_calib_pts[g_calib_n - 1].db) return g_calib_pts[g_calib_n - 1].percent;
+
+  for (int i = 0; i < g_calib_n - 1; ++i) {
+    const CalibPoint& p1 = g_calib_pts[i];
+    const CalibPoint& p2 = g_calib_pts[i + 1];
+    if (targetDb >= p1.db && targetDb <= p2.db) {
+      float ratio = (targetDb - p1.db) / (p2.db - p1.db);
+      return p1.percent + ratio * (p2.percent - p1.percent);
+    }
+  }
+
+  return g_calib_pts[g_calib_n - 1].percent;
+}
+
+void state_calibration_invalidate() {
+  // Következő state_db_to_percent() hívás újratölti a fájlt.
+  calib_clear();
+}
+
 
 // --- LittleFS fájlnevek ----------------------------------------------------
 static const char* CONFIG_FILE      = "/config.json";
@@ -269,6 +369,8 @@ static String log_path_for(const String& client_id) {
 
 // --- PUBLIC API -------------------------------------------------------------
 bool state_begin() {
+  calib_clear();
+
     if (!LittleFS.begin(true)) {
         Serial.println("[STATE] LittleFS mount FAIL!");
         return false;
@@ -363,11 +465,11 @@ bool state_set_active_client(int index) {
 
 // --- napló be/ki ------------------------------------------------------------
 bool state_load_training_log(const String& client_id, TrainingLog& out) {
-    out.schema_version      = 1;
+    out.schema_version      = 2;
     out.last_completed_block = 0;
     out.last_block_timestamp = 0;
     out.blocks_on_last_day   = 0;
-    out.volume_offset_db_x10 = 0;
+    out.volume_offset_db_x10 = 50;
 
     String p = log_path_for(client_id);
     if (!LittleFS.exists(p)) {
@@ -394,16 +496,18 @@ bool state_load_training_log(const String& client_id, TrainingLog& out) {
     out.last_completed_block = doc["last_completed_block"] | 0;
     out.last_block_timestamp = doc["last_block_timestamp"] | 0;
     out.blocks_on_last_day   = doc["blocks_on_last_day"]   | 0;
-    out.volume_offset_db_x10 = doc["volume_offset_db_x10"] | 0;
+    out.volume_offset_db_x10 = doc["volume_offset_db_x10"] | 50;
 
-    // V0 -> V1 migráció: a régi firmware a blokk indításakor írta a logot
-    // (tehát 1 blokk elindítása után már 1-et látott a számláló, reboot után 2/20 lett).
-    // Itt óvatosan korrigálunk: last_completed_block-- és a napi számláló/timestamp nullázása.
-    if (ver == 0) {
+    // V0/V1 -> V2 migráció (óvatos): régi/átmeneti firmware-ek a blokk INDÍTÁSAKOR írták a logot.
+    // Ez reboot után blokk-ugrást okozhatott (1 indítás után 2/20). Itt konzervatívan korrigálunk:
+    // - last_completed_block-- (hogy ne ugorjon át egy blokkot)
+    // - napi számláló + timestamp nullázása (szabályok újraindulnak)
+    // - volume_offset megmarad
+    if (ver < 2) {
         if (out.last_completed_block > 0) out.last_completed_block -= 1;
         out.blocks_on_last_day   = 0;
         out.last_block_timestamp = 0;
-        out.schema_version       = 1;
+        out.schema_version       = 2;
         state_save_training_log(client_id, out);
     } else {
         out.schema_version = ver;
@@ -421,7 +525,8 @@ bool state_save_training_log(const String& client_id, const TrainingLog& log) {
     }
 
     DynamicJsonDocument doc(1024);
-    doc["schema_version"]      = (uint8_t)log.schema_version;
+    // V3.0: mindig a V2 sémát írjuk ki.
+    doc["schema_version"]      = (uint8_t)2;
     doc["last_completed_block"] = log.last_completed_block;
     doc["last_block_timestamp"] = log.last_block_timestamp;
     doc["blocks_on_last_day"]   = log.blocks_on_last_day;

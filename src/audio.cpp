@@ -2,6 +2,7 @@
 #include "audio_commands.h"
 
 #include <Arduino.h>
+#include <math.h>
 #include <M5Unified.h>
 #include <Wire.h>
 #include <SD.h>
@@ -100,7 +101,37 @@ static uint8_t g_dac_mask    = AUDIO_DAC_OUT_NONE;
 // I2S pinout nyilvántartás: HEADPHONE (Audio Module) vs SPEAKER (Core2 beépített)
 static uint8_t g_i2s_pinout_mask = AUDIO_DAC_OUT_NONE;
 
-static AudioOutputI2S* g_i2s = nullptr;  // must be declared before pinout switching
+
+// -----------------------------------------------------------------------------
+// AudioOutputI2S kiegészítés: csatornánkénti (bal/jobb) szorzó a mintákra.
+// A globális gain-t a base AudioOutputI2S (SetGain) kezeli, erre jön rá a per-channel szorzó.
+// -----------------------------------------------------------------------------
+class AudioOutputI2S_LR : public AudioOutputI2S {
+ public:
+  using AudioOutputI2S::AudioOutputI2S;
+
+  void SetLRMul(float l, float r) {
+    _mulL = l; _mulR = r;
+    if (_mulL < 0) _mulL = 0;
+    if (_mulR < 0) _mulR = 0;
+  }
+
+  virtual bool ConsumeSample(int16_t sample[2]) override {
+    int32_t l = (int32_t)lrintf((float)sample[0] * _mulL);
+    int32_t r = (int32_t)lrintf((float)sample[1] * _mulR);
+    if (l > 32767) l = 32767; if (l < -32768) l = -32768;
+    if (r > 32767) r = 32767; if (r < -32768) r = -32768;
+    int16_t s2[2] = { (int16_t)l, (int16_t)r };
+    return AudioOutputI2S::ConsumeSample(s2);
+  }
+
+ private:
+  float _mulL = 1.0f;
+  float _mulR = 1.0f;
+};
+
+
+static AudioOutputI2S_LR* g_i2s = nullptr;  // must be declared before pinout switching
 static void i2s_set_pinout_for_mask(uint8_t mask) {
   if (!g_i2s) return;
 
@@ -130,6 +161,14 @@ static AudioOutputType g_output_type = OUTPUT_I2S;
 
 // Hangerő (log alapján): 20%->0.0158; 48%->0.0676; 90%->0.5957
 static float g_gain = 0.0676f; // default ~48%
+static float g_lr_mul_l = 1.0f;
+static float g_lr_mul_r = 1.0f;
+
+static inline float percent_to_gain(uint8_t p) {
+  float x = (float)p / 100.0f;
+  return powf(10.0f, -2.251f * (1.0f - x));
+}
+
 
 // Track-ended flag
 static volatile bool g_track_ended = false;
@@ -315,7 +354,8 @@ static void ensure_i2s_output()
   if (!g_i2s) {
     // ESP8266Audio: a 2. paraméter ESP32-n belső DAC módot is jelölhet.
     // Külső I2S (ES8388) esetén hagyjuk az alapértelmezett módot.
-    g_i2s = new AudioOutputI2S(0);
+    g_i2s = new AudioOutputI2S_LR(0);
+    g_i2s->SetLRMul(1.0f, 1.0f);
     g_i2s->SetGain(0.0f);              // induláskor némítunk, majd fade-in
   }
 
@@ -503,16 +543,45 @@ void audioTask(void* pv)
         case CMD_SET_VOLUME_PERCENT: {
           uint8_t p = cmd.volume_percent;
           if (p > 100) p = 100;
+          g_gain = percent_to_gain(p);
+          g_lr_mul_l = 1.0f;
+          g_lr_mul_r = 1.0f;
+          if (g_i2s) g_i2s->SetLRMul(g_lr_mul_l, g_lr_mul_r);
+          Serial.printf("[AUDIO] Requested volume: %u%% -> base_gain=%.4f (LR=1.00/1.00)\n", p, g_gain);
+          if (g_i2s && g_running && !g_paused) g_i2s->SetGain(g_gain);
+        } break;
 
-          // gain = 10^(-2.251*(1 - p/100))
-          float x = (float)p / 100.0f;
-          g_gain = powf(10.0f, -2.251f * (1.0f - x));
-          Serial.printf("[AUDIO] Requested volume: %u%% -> gain=%.4f\n", p, g_gain);
+        
+        case CMD_SET_VOLUME_LR_PERCENT: {
+          uint8_t pl = cmd.volume_percent_l;
+          uint8_t pr = cmd.volume_percent_r;
+          if (pl > 100) pl = 100;
+          if (pr > 100) pr = 100;
+
+          float gl = percent_to_gain(pl);
+          float gr = percent_to_gain(pr);
+          float base = (gl > gr) ? gl : gr;
+
+          g_gain = base;
+          if (base <= 0.000001f) {
+            g_lr_mul_l = 0.0f;
+            g_lr_mul_r = 0.0f;
+          } else {
+            g_lr_mul_l = gl / base;
+            g_lr_mul_r = gr / base;
+          }
+
+          if (g_i2s) {
+            g_i2s->SetLRMul(g_lr_mul_l, g_lr_mul_r);
+          }
+
+          Serial.printf("[AUDIO] Requested volume LR: L=%u%% R=%u%% -> base_gain=%.4f (LR=%.3f/%.3f)\n",
+                        pl, pr, g_gain, g_lr_mul_l, g_lr_mul_r);
 
           if (g_i2s && g_running && !g_paused) g_i2s->SetGain(g_gain);
         } break;
 
-        case CMD_SET_NOTCH_FILTERS:
+case CMD_SET_NOTCH_FILTERS:
           for (int i = 0; i < 6; ++i) g_notch_filters[i] = cmd.notch_filters[i];
           break;
 
@@ -626,6 +695,15 @@ void audio_set_volume_percent(uint8_t percent)
   xQueueSend(audioCommandQueue, &c, 0);
 }
 
+void audio_set_volume_lr_percent(uint8_t left_percent, uint8_t right_percent)
+{
+  if (!audioCommandQueue) return;
+  AudioCommand c; c.type = CMD_SET_VOLUME_LR_PERCENT;
+  c.volume_percent_l = left_percent;
+  c.volume_percent_r = right_percent;
+  xQueueSend(audioCommandQueue, &c, 0);
+}
+
 void audio_set_notch_filters(const bool filters[6])
 {
   if (!audioCommandQueue || !filters) return;
@@ -647,12 +725,14 @@ bool audio_take_track_ended_event()
   return false;
 }
 
-// Fejhallgató jack detektálás a 0x33-as MCU-n (bit7=0 -> inserted)
+// Fejhallgató jack detektálás a Module Audio STM32 (I2C 0x33) vezérlőn.
+// M5Stack M144 I2C protokoll szerint a 0x20 regiszter 0/1 értéket ad:
+//  0 = not inserted
+//  1 = inserted
+// (Régi/eltérő FW esetén előfordulhat bitmező is, ezért van fallback.)
 bool audio_headphone_inserted()
 {
   // Cache + hibatűrés: ha I2C hiba van, a legutóbbi ismert állapotot tartjuk.
-  // Ez megakadályozza, hogy egy-egy Wire hiba miatt "nincs fejhallgató" állapotba
-  // ugorjon és letiltsa a zenét.
   uint32_t now = millis();
   if (now - g_hp_cached_ms < HP_CACHE_MS) return g_hp_cached;
 
@@ -681,7 +761,22 @@ bool audio_headphone_inserted()
   }
 
   if (ok) {
-    g_hp_cached = ((v & 0x80) == 0);
+    bool inserted = false;
+    if (v == 0x00 || v == 0x01) {
+      // M144 protocol
+      inserted = (v == 0x01);
+    } else {
+      // Fallback (legacy): bit7=0 -> inserted
+      inserted = ((v & 0x80) == 0);
+    }
+
+    static int s_last_raw = -1;
+    if ((int)v != s_last_raw) {
+      s_last_raw = (int)v;
+      Serial.printf("[AUDIO] HP DET: reg0x20=0x%02X -> inserted=%s\n", v, inserted ? "YES" : "NO");
+    }
+
+    g_hp_cached = inserted;
     g_hp_cached_ms = now;
   }
   return g_hp_cached;

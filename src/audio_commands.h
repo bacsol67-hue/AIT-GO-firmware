@@ -20,6 +20,7 @@ enum AudioCommandType : uint8_t {
   CMD_SET_DAC_OUTPUT,
   CMD_SET_NOTCH_FILTERS,
   CMD_SET_VOLUME_PERCENT,
+  CMD_SET_VOLUME_LR_PERCENT,
   CMD_RELEASE_OUTPUT,
 };
 
@@ -38,6 +39,10 @@ struct AudioCommand {
 
   // CMD_SET_VOLUME_PERCENT
   uint8_t volume_percent = 0;
+
+  // CMD_SET_VOLUME_LR_PERCENT
+  uint8_t volume_percent_l = 0;
+  uint8_t volume_percent_r = 0;
 
   // CMD_SET_NOTCH_FILTERS
   bool notch_filters[6] = {false, false, false, false, false, false};

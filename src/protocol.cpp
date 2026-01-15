@@ -9,6 +9,7 @@
 #include <SD.h>
 #include <vector>
 #include <time.h>
+#include <math.h>
 
 // Egyszerűsített, "teszt üzemmódú" protokoll.
 // Cél: terápia aktiválásakor elinduljon a soron következő zenei blokk,
@@ -47,6 +48,13 @@ bool protocol_is_session_paused() {
 }
 
 static const int SESSION_BLOCKLEN_SEC = 30 * 60; // 30 perc
+static const int MIN_BREAK_SEC        = 3 * 60 * 60; // 3 óra
+static const int DAILY_MAX_BLOCKS     = 2;          // napi max 2 tréning
+
+static bool is_time_ready(time_t t) {
+  // Ha nincs RTC/NTP idő, a rendszeridő 0 körül van. (Védjük a szabályokat.)
+  return (t > 100000); // ~1970-01-02
+}
 
 // Pause idő kezelése: a blokk ideje pause alatt nem fogy.
 static uint32_t protocol_get_paused_ms(uint32_t now_ms) {
@@ -96,6 +104,70 @@ static time_t strip_to_local_day(time_t t) {
   tms.tm_min  = 0;
   tms.tm_sec  = 0;
   return mktime(&tms);
+}
+
+// --- A) szabályok (napi limit + 3 óra szünet) ---
+ProtoStartGate protocol_check_start_gate(int* out_wait_sec, int* out_next_block) {
+  if (out_wait_sec)  *out_wait_sec  = 0;
+  if (out_next_block) *out_next_block = 0;
+
+  // Aktív kliens kell
+  int idx = state_get_active_client_idx();
+  if (idx < 0) return PROTO_GATE_NO_CLIENT;
+
+  AitClient client;
+  if (!state_get_client(idx, client)) return PROTO_GATE_NO_CLIENT;
+
+  TrainingLog log;
+  state_load_training_log(client.id, log);
+
+  int nextBlock = log.last_completed_block + 1;
+  if (nextBlock < 1) nextBlock = 1;
+  if (nextBlock > 20) return PROTO_GATE_DONE;
+  if (out_next_block) *out_next_block = nextBlock;
+
+  // Idő kell az érvényesítéshez
+  time_t now = get_current_timestamp();
+  if (!is_time_ready(now)) return PROTO_GATE_TIME_NOT_READY;
+
+  // Napi limit
+  time_t today = strip_to_local_day(now);
+  int blocks_today = 0;
+  if (log.last_block_timestamp != 0) {
+    time_t last_day = strip_to_local_day(log.last_block_timestamp);
+    if (last_day == today) blocks_today = log.blocks_on_last_day;
+  }
+  if (blocks_today >= DAILY_MAX_BLOCKS) {
+    // Napi limit elérve: legkorábban holnap 00:00-tól, DE a 3 órás minimum szünet továbbra is érvényes.
+    time_t next_day = today + 24 * 3600;
+    time_t next_allowed = next_day;
+    if (log.last_block_timestamp != 0) {
+      time_t break_done = log.last_block_timestamp + MIN_BREAK_SEC;
+      if (break_done > next_allowed) next_allowed = break_done;
+    }
+
+    long w = (long)difftime(next_allowed, now);
+    if (w < 1) w = 1;
+    if (out_wait_sec) *out_wait_sec = (int)w;
+    return PROTO_GATE_DAILY_LIMIT;
+  }
+
+  // 3 órás szünet (utolsó BEFEJEZETT blokk végétől)
+  if (log.last_block_timestamp != 0) {
+    long diff = (long)difftime(now, log.last_block_timestamp);
+    if (diff < MIN_BREAK_SEC) {
+      int wait = (int)(MIN_BREAK_SEC - diff);
+      if (wait < 1) wait = 1;
+      if (out_wait_sec) *out_wait_sec = wait;
+      return PROTO_GATE_WAIT_3H;
+    }
+  }
+
+  // Fejhallgató kell (vezetékes jack) – csak akkor döntő, ha egyébként indítható lenne.
+  // Így várakozás (3 óra / holnap) közben a nagy visszaszámláló nem ugrik vissza 30:00-ra.
+  if (!audio_headphone_inserted()) return PROTO_GATE_NO_HEADPHONE;
+
+  return PROTO_GATE_OK;
 }
 
 // SD:/musics beolvasása .wav / .mp3 fájlokra
@@ -208,6 +280,40 @@ static void protocol_apply_state(const String& msg, int remaining_sec = 0) {
   ui_update_training_status(msg, remaining_sec);
 }
 
+
+static void apply_session_audio_from_plan(const AitClient& client, const TrainingLog& log, uint8_t blockNo) {
+  if (blockNo < 1 || blockNo > 20) return;
+  uint8_t idx = (uint8_t)(blockNo - 1);
+
+  const Session& s = client.sessions[idx];
+
+  // Notch szűrők (DSP később; jelenleg az audio modul csak tárolja az állapotot)
+  bool filters[6];
+  for (int i = 0; i < 6; ++i) filters[i] = s.f[i];
+  audio_set_notch_filters(filters);
+
+  // dB célérték + globális offset (log.volume_offset_db_x10)
+  float off = (float)log.volume_offset_db_x10 / 10.0f;
+  float dbL = s.vl + off;
+  float dbR = s.vr + off;
+
+  // dB -> % (kalibrációs görbe alapján; ha nincs: 40..85 dB → 0..100%)
+  float pLf = state_db_to_percent(dbL);
+  float pRf = state_db_to_percent(dbR);
+
+  if (!isfinite(pLf)) pLf = 0;
+  if (!isfinite(pRf)) pRf = 0;
+
+  int pL = (int)lroundf(pLf);
+  int pR = (int)lroundf(pRf);
+  if (pL < 0) pL = 0; if (pL > 100) pL = 100;
+  if (pR < 0) pR = 0; if (pR > 100) pR = 100;
+
+  audio_set_volume_lr_percent((uint8_t)pL, (uint8_t)pR);
+  Serial.printf("[PROTO] block=%u plan dB L=%.1f R=%.1f (off=%.1f) -> %% L=%d R=%d\n",
+                (unsigned)blockNo, s.vl, s.vr, off, pL, pR);
+}
+
 // --- Publikus API-k ---
 
 void protocol_begin() {
@@ -283,6 +389,33 @@ void protocol_loop() {
     proto_log("Blokk lejart, leallitas.");
     audio_stop_playback();
 
+    // --- A) Log frissítése CSAK a blokk befejezésekor ---
+    {
+      if (g_session_client_id.length() > 0 && g_session_block_num > 0) {
+        TrainingLog log;
+        state_load_training_log(g_session_client_id, log);
+
+        time_t end_ts = get_current_timestamp();
+        if (!is_time_ready(end_ts)) {
+          // Ha épp nincs idő, inkább ne rontsuk el a logot – marad a régi.
+          proto_log("WARNING: ido nem elerheto, log nem frissul a blokk vegen.");
+        } else {
+          time_t end_day = strip_to_local_day(end_ts);
+          time_t last_day = (log.last_block_timestamp != 0) ? strip_to_local_day(log.last_block_timestamp) : 0;
+
+          log.last_completed_block = g_session_block_num;
+          log.last_block_timestamp = end_ts;
+          if (last_day != 0 && last_day == end_day) {
+            log.blocks_on_last_day = log.blocks_on_last_day + 1;
+          } else {
+            log.blocks_on_last_day = 1;
+          }
+          log.schema_version = 2;
+          state_save_training_log(g_session_client_id, log);
+        }
+      }
+    }
+
     // 3) Záró prompt a hangszórón (...)
     {
       const int b = g_session_block_num;
@@ -317,6 +450,31 @@ void protocol_loop() {
 void protocol_handle_play() {
   proto_log("protocol_handle_play() hivva");
 
+  // A) Szabályok: napi max 2 blokk, blokkok között min. 3 óra.
+  int waitSec = 0;
+  int nextBlockChecked = 0;
+  ProtoStartGate gate = protocol_check_start_gate(&waitSec, &nextBlockChecked);
+  if (gate != PROTO_GATE_OK) {
+    if (gate == PROTO_GATE_NO_CLIENT) {
+      protocol_apply_state("Nincs aktiv kliens!", 0);
+    } else if (gate == PROTO_GATE_DONE) {
+      protocol_apply_state("A terapia mar befejezodott (20/20).", 0);
+    } else if (gate == PROTO_GATE_NO_HEADPHONE) {
+      protocol_apply_state("Nincs vezetékes fejhallgato!", 0);
+    } else if (gate == PROTO_GATE_DAILY_LIMIT) {
+      protocol_apply_state("Mai napi limit elerve (2 trening).", 0);
+    } else if (gate == PROTO_GATE_WAIT_3H) {
+      int mm = (waitSec + 59) / 60;
+      int hh = mm / 60;
+      int rm = mm % 60;
+      String msg = String("Varj ") + String(hh) + ":" + (rm < 10 ? "0" : "") + String(rm) + " a kovetkezo treningig.";
+      protocol_apply_state(msg, 0);
+    } else if (gate == PROTO_GATE_TIME_NOT_READY) {
+      protocol_apply_state("Ido szinkronizalas alatt...", 0);
+    }
+    return;
+  }
+
   // Aktív kliens kell
   int idx = state_get_active_client_idx();
   if (idx < 0) {
@@ -334,16 +492,12 @@ void protocol_handle_play() {
   TrainingLog log;
   state_load_training_log(client.id, log);
 
-  uint8_t nextBlock = log.last_completed_block + 1;
+  uint8_t nextBlock = (uint8_t)nextBlockChecked;
   if (nextBlock == 0) nextBlock = 1;
   if (nextBlock > 20) {
     protocol_apply_state("A terapia mar befejezodott (20/20).", 0);
     return;
   }
-
-  // TESZT ÜZEMMÓD:
-  // Nem ellenőrzünk megszakítást, napi limitet, 3 órás szünetet.
-  // Csak simán elindítjuk a következő blokkot.
 
   // Zene lista frissítése, majd az adott blokkhoz random pool felépítése
   if (!refresh_music_list_from_sd()) {
@@ -371,6 +525,10 @@ void protocol_handle_play() {
   //    (Ezzel együtt az I2S pinout is visszaáll a modulra.)
   audio_set_dac_output(AUDIO_DAC_OUT_HEADPHONE);
 
+  // 2/a) Hangerő + szűrők a tréningterv alapján (csatornánként)
+  apply_session_audio_from_plan(client, log, nextBlock);
+
+
   // Első track indítása ebben a blokkban
   if (!start_next_track_in_block()) {
     protocol_apply_state("Nem sikerult zenet inditani.", 0);
@@ -378,20 +536,7 @@ void protocol_handle_play() {
   }
 
   proto_log(String("Blokk ") + String(nextBlock) + " elindult.");
-
-  // Napló frissítése (indításkor tekintjük teljesítettnek – teszt üzem)
-  time_t now       = get_current_timestamp();
-  time_t today     = strip_to_local_day(now);
-  time_t last_day  = strip_to_local_day(log.last_block_timestamp ? log.last_block_timestamp : now);
-
-  log.last_completed_block = nextBlock;
-  log.last_block_timestamp = now;
-  if (today == last_day) {
-    log.blocks_on_last_day++;
-  } else {
-    log.blocks_on_last_day = 1;
-  }
-  state_save_training_log(client.id, log);
+  // Napló frissítése CSAK a blokk végén történik (protocol_loop).
 
   // Belső állapot beállítása
   g_session_active    = true;
@@ -499,10 +644,14 @@ void protocol_adjust_volume_offset(int dB_delta_x10) {
   if (g_session_active) {
     remaining = protocol_calc_remaining_sec(millis());
   }
-protocol_apply_state(msg, remaining);
+  protocol_apply_state(msg, remaining);
 
-  // Jelenlegi teszt üzemmódban az aktuális lejátszás hangerőjét
-  // NEM állítjuk át, csak a logban és a kijelzőn módosul az érték.
+  // Ha fut tréning blokk, a hangerőt AZONNAL állítsuk át.
+  // (A block-hoz tartozó tervet újraszámoljuk az új off= értékkel,
+  // és az audio modul gain-je frissül.)
+  if (g_session_active && g_session_block_num >= 1 && g_session_block_num <= 20) {
+    apply_session_audio_from_plan(client, log, (uint8_t)g_session_block_num);
+  }
 }
 
 void protocol_update_state() {

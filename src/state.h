@@ -66,9 +66,10 @@ struct AitClient {
  * Per-kliens tréning napló (logs/<id>.json)
  */
 struct TrainingLog {
-    // 0 = régi (legacy) formátum; 1 = jelenlegi. (A régi firmware a blokk indításakor
-    // növelte a last_completed_block-ot, ezért V0->V1 migrációnál korrigálunk.)
-    uint8_t schema_version = 1;
+    // 0/1 = legacy/átmeneti formátum: korábbi firmware-ek a blokk INDÍTÁSAKOR írták a logot.
+    // 2   = jelenlegi (V3.0) formátum: a log a blokk BEFEJEZÉSEKOR frissül.
+    //       (Így a napi limit és a 3 órás szünet szabály pontosan érvényesíthető.)
+    uint8_t schema_version = 2;
     int last_completed_block = 0;
     time_t last_block_timestamp = 0;
     int blocks_on_last_day = 0;
@@ -76,6 +77,12 @@ struct TrainingLog {
 };
 
 // ---- API ----
+
+// Kalibráció: dB -> % (0..100)
+float state_db_to_percent(float targetDb);
+
+// Kalibrációs görbe cache érvénytelenítése (pl. calibration.json mentése után)
+void state_calibration_invalidate();
 
 bool state_begin();
 const DeviceConfig& state_get_config();
