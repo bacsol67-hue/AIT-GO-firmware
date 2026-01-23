@@ -65,7 +65,7 @@ void setup() {
   }
 
   // *** FONTOS VÁLTOZÁS ***
-  // AudioTask → CORE0, közepes prioritással (4), hogy az async_tcp (CPU1) ne éhezzen ki.
+  // AudioTask → CORE1, közepes prioritással (4), hogy az async_tcp (CPU1) ne éhezzen ki.
   // A nagy SD puffer miatt az audio így is stabil marad.
   BaseType_t ok = xTaskCreatePinnedToCore(
       audioTask,
@@ -74,7 +74,7 @@ void setup() {
       (void*)audioCommandQueue,
       4,              // audio prioritás (stabil, de ne éheztesse a hálózati taskokat)
       &audioTaskHandle,
-      0               // CORE0
+      1               // CORE1
   );
   if (ok != pdPASS) {
     Serial.println("[AUDIO] Hiba: AudioTask indítás sikertelen!");
@@ -102,13 +102,61 @@ void setup() {
 
 void loop() {
   M5.update();
-  ui_main_touch_poll();
+  bool touched = ui_main_touch_poll();
   
   // --- JAVÍTÁS: Létrehozzuk a 'now'-t rögtön az elején! ---
   uint32_t now = millis();
   // -------------------------------------------------------
 
   const DeviceConfig& cfg = state_get_config();
+
+  // ---------------------------------------------------------------------------
+  // Power save (V3.0): háttérvilágítás + WiFi rádió automatikus takarék
+  // - tréning közben: normál fényerő, WiFi változatlan
+  // - várakozás/idle: idővel dim -> off, és WiFi lekapcsolás (scan megspórolása)
+  // ---------------------------------------------------------------------------
+  static uint32_t last_user_ms = 0;
+  if (last_user_ms == 0) last_user_ms = now;
+  if (touched) last_user_ms = now;
+
+  const bool training_active = protocol_is_session_active();
+
+  // NOTE: protocol_check_start_gate() can touch I2C (headphone detect + codec),
+  // so NEVER call it while music is playing (it can cause audible crackle).
+  static uint32_t       last_gate_check_ms = 0;
+  static int            gate_wait_sec      = 0;
+  static int            gate_next_blk      = 0;
+  static ProtoStartGate gate               = PROTO_GATE_TIME_NOT_READY;
+
+  if (!training_active && (now - last_gate_check_ms >= 1000UL)) { // 1 Hz is enough when idle
+    last_gate_check_ms = now;
+    gate = protocol_check_start_gate(&gate_wait_sec, &gate_next_blk);
+  }
+
+  const bool waiting_mode = (!training_active) &&
+      (gate == PROTO_GATE_WAIT_3H || gate == PROTO_GATE_DAILY_LIMIT || gate == PROTO_GATE_TIME_NOT_READY);
+
+  const uint32_t idle_ms = (now >= last_user_ms) ? (now - last_user_ms) : 0;
+
+  // Brightness levels (0..255). Never turn fully off; dim to ~25% instead.
+  const uint8_t BRIGHT_NORMAL = 120;
+  const uint8_t BRIGHT_DIM    = 30;
+
+  uint8_t target_bright = BRIGHT_NORMAL;
+  if (!training_active) {
+    if (idle_ms > (waiting_mode ? 15000UL : 60000UL)) target_bright = BRIGHT_DIM;
+  }
+
+  static uint8_t last_bright = 255;
+  if (target_bright != last_bright) {
+    M5.Display.setBrightness(target_bright);
+    last_bright = target_bright;
+    Serial.printf("[PWR] Brightness -> %u\n", (unsigned)target_bright);
+  }
+
+  // WiFi stays enabled (web UI must remain reachable even in power-save).
+  wifi_set_enabled(true, cfg);
+
 
   protocol_loop();
   wifi_loop(cfg);
@@ -168,7 +216,11 @@ void loop() {
   static int    lastBatt = -1000;
   static String lastName;
 
-  bool hp = audio_headphone_inserted();
+  // Headphone detect reads codec over I2C. Avoid polling while training is active (can cause crackle).
+  bool hp = lastHp;
+  if (!training_active) {
+    hp = audio_headphone_inserted();
+  }
   int    batt = -1;
   String name = hp ? "wired" : "";
 
@@ -197,5 +249,6 @@ void loop() {
     last_ui = now;
   }
 
-  delay(1);
+  // If the screen is off, we can sleep a bit more without hurting UX (touch wakes next tick).
+  delay((!training_active && last_bright <= 30) ? 10 : 1);
 }

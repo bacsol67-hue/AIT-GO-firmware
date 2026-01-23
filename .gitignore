@@ -11,4 +11,9 @@ Thumbs.db
 
 # Secrets (ha van ilyen)
 .env
+*.zip
+data/calibration.json
+
+*.zip
+data/calibration.json
 

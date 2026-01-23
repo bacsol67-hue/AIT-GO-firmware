@@ -106,6 +106,9 @@ static uint8_t g_i2s_pinout_mask = AUDIO_DAC_OUT_NONE;
 // AudioOutputI2S kiegészítés: csatornánkénti (bal/jobb) szorzó a mintákra.
 // A globális gain-t a base AudioOutputI2S (SetGain) kezeli, erre jön rá a per-channel szorzó.
 // -----------------------------------------------------------------------------
+// Kalibrációs/tréning segéd: fehérzaj esetén erőltetett szimmetria (dual-mono)
+static volatile bool g_force_dual_mono = false;
+
 class AudioOutputI2S_LR : public AudioOutputI2S {
  public:
   using AudioOutputI2S::AudioOutputI2S;
@@ -117,6 +120,17 @@ class AudioOutputI2S_LR : public AudioOutputI2S {
   }
 
   virtual bool ConsumeSample(int16_t sample[2]) override {
+    // Kalibrációs fehérzaj esetén erőltetett szimmetria (dual-mono).
+    // A cél: a zaj ne "húzzon" balra/jobbra sem mono WAV, sem L/R gain eltérés miatt.
+    if (g_force_dual_mono) {
+      const float m = (_mulL + _mulR) * 0.5f;
+      int32_t mono = (int32_t)lrintf((float)sample[0] * m);
+      if (mono > 32767) mono = 32767;
+      if (mono < -32768) mono = -32768;
+      int16_t s2[2] = { (int16_t)mono, (int16_t)mono };
+      return AudioOutputI2S::ConsumeSample(s2);
+    }
+
     int32_t l = (int32_t)lrintf((float)sample[0] * _mulL);
     int32_t r = (int32_t)lrintf((float)sample[1] * _mulR);
     if (l > 32767) l = 32767; if (l < -32768) l = -32768;
@@ -129,7 +143,6 @@ class AudioOutputI2S_LR : public AudioOutputI2S {
   float _mulL = 1.0f;
   float _mulR = 1.0f;
 };
-
 
 static AudioOutputI2S_LR* g_i2s = nullptr;  // must be declared before pinout switching
 static void i2s_set_pinout_for_mask(uint8_t mask) {
@@ -278,6 +291,30 @@ static void apply_dac_output_hw(uint8_t mask)
 {
   if (!g_codec_ready || !g_es8388) return;
 
+  // IMPORTANT:
+  // ES8388 is configured over I2C. Runtime I2C glitches (we have seen Wire
+  // Error 263) can leave L/R related registers out-of-sync (e.g. only one
+  // channel volume updated, or output route partially applied). This is the
+  // root cause of the "one side much louder" instability.
+  //
+  // Strategy here:
+  //  1) Serialize ALL ES8388 writes with the global I2C mutex.
+  //  2) Minimize repeated writes (only apply when a value actually changes).
+  //  3) When we must write, retry a few times.
+  static uint8_t s_last_mask_for_codec = 0xFF;
+  static uint8_t s_last_dacVol = 0xFF;
+
+  // Gain staging / max headroom:
+  // - Fejhallgató (OUT1): engedjük a codec DAC-ját közel maximumra, hogy a 85 dB SPL
+  //   kalibráció elérhető legyen.
+  // - Hangszóró (OUT2): maradjon konzervatívabb.
+  // Megjegyzés: a setDACVolume() a használt ES8388 driverben 0..100 skálát vár.
+  uint8_t dacVol = 60;
+  if (mask == AUDIO_DAC_OUT_HEADPHONE) dacVol = 100;
+  else if (mask == AUDIO_DAC_OUT_SPEAKER) dacVol = 60;
+  else if (mask == AUDIO_DAC_OUT_ALL) dacVol = 80;
+  else dacVol = 60; // NONE
+
   // A DAC útvonalváltás önmagában kevés: a fizikai I2S pinout-ot is
   // át kell kapcsolni a megfelelő csatlakozóra.
   i2s_set_pinout_for_mask(mask);
@@ -287,23 +324,51 @@ static void apply_dac_output_hw(uint8_t mask)
   // - SPEAKER   -> OUT2
   // - NONE      -> NONE
   // - ALL       -> ALL (debug)
-  if (mask == AUDIO_DAC_OUT_HEADPHONE) {
-    // V3 STEP1i: stabilitási okból itt NEM kapcsolgatjuk az AXP192-t,
-    // és kifejezetten az OUT1-re (fejhallgató) route-olunk.
-    axp192_speaker_en(false);
-    g_es8388->setDACOutput(DAC_OUTPUT_OUT1);
-  } else if (mask == AUDIO_DAC_OUT_SPEAKER) {
-    axp192_speaker_en(true);
-    g_es8388->setDACOutput(DAC_OUTPUT_OUT2);
-  } else if (mask == AUDIO_DAC_OUT_ALL) {
-    axp192_speaker_en(true);
-    g_es8388->setDACOutput(DAC_OUTPUT_ALL);
-  } else {
-    // "NONE": nincs valódi DAC_OUTPUT_NONE a driverben.
-    // Itt csak a fejhallgató ágat választjuk, az I2S gain úgyis 0, ha nincs lejátszás.
-    axp192_speaker_en(false);
-    g_es8388->setDACOutput(DAC_OUTPUT_OUT1);
+  // ES8388 writes under I2C mutex + retry.
+  i2c_lock();
+
+  // Apply DAC volume only if needed (avoids unnecessary I2C writes).
+  if (dacVol != s_last_dacVol) {
+    for (int attempt = 0; attempt < 3; attempt++) {
+      if (g_es8388->setDACVolume(dacVol)) {
+        s_last_dacVol = dacVol;
+        break;
+      }
+      delay(2);
+    }
   }
+
+  // Apply output route only if mask changed.
+  if (mask != s_last_mask_for_codec) {
+    es_dac_output_t out = DAC_OUTPUT_OUT1;
+    bool speaker_en = false;
+    if (mask == AUDIO_DAC_OUT_HEADPHONE) {
+      out = DAC_OUTPUT_OUT1;
+      speaker_en = false;
+    } else if (mask == AUDIO_DAC_OUT_SPEAKER) {
+      out = DAC_OUTPUT_OUT2;
+      speaker_en = true;
+    } else if (mask == AUDIO_DAC_OUT_ALL) {
+      out = DAC_OUTPUT_ALL;
+      speaker_en = true;
+    } else {
+      // NONE: no real DAC_OUTPUT_NONE in this driver; keep OUT1 selected.
+      out = DAC_OUTPUT_OUT1;
+      speaker_en = false;
+    }
+    // Speaker amp enable is not I2C, but keep it consistent with route.
+    axp192_speaker_en(speaker_en);
+
+    for (int attempt = 0; attempt < 3; attempt++) {
+      if (g_es8388->setDACOutput(out)) {
+        s_last_mask_for_codec = mask;
+        break;
+      }
+      delay(2);
+    }
+  }
+
+  i2c_unlock();
 }
 
 static void apply_dac_output(uint8_t mask)
@@ -332,6 +397,14 @@ static bool ends_with_ci(const char* s, const char* suf)
 static bool path_is_prompts(const char* path)
 {
   return (path && strncmp(path, "/prompts/", 9) == 0);
+}
+
+static bool path_is_testnoise(const char* path)
+{
+  // Calibration/test noise should ALWAYS be forced to dual-mono so that
+  // a mono file (or an imbalanced stereo file) cannot produce L/R mismatch.
+  if (!path) return false;
+  return (strncmp(path, "/whitenoise/", 11) == 0) || (strncmp(path, "/pinknoise/", 10) == 0);
 }
 
 static void cleanup_decoder()
@@ -383,6 +456,10 @@ static void start_playback_internal(const char* path)
     apply_dac_output(AUDIO_DAC_OUT_NONE);
     return;
   }
+
+  // Kalibrációs fehérzaj: legyen garantáltan szimmetrikus (dual-mono),
+  // hogy mono WAV, rosszul exportált stereo, vagy maradék L/R gain különbség se húzza el.
+  g_force_dual_mono = path_is_testnoise(path);
 
   // prompts -> hangszóró (OUT2), minden más -> fejhallgató (OUT1)
   if (path_is_prompts(path)) {

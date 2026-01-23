@@ -4,6 +4,7 @@
 #include <cstring>
 
 static WifiStatus    g_ws;
+static bool          g_enabled          = true;
 static unsigned long g_attemptStartMs   = 0;
 static unsigned long g_lastScanMs       = 0;
 static bool          g_connecting       = false;
@@ -115,6 +116,7 @@ static void update_ws_runtime(const DeviceConfig& cfg) {
 
 // PUBLIC API
 void wifi_begin(const DeviceConfig& cfg) {
+    g_enabled            = true;
     g_ws.role            = NETWORK_ROLE_OFFLINE;
     g_ws.trainer_visible = false;
     g_ws.client_visible  = false;
@@ -132,6 +134,9 @@ void wifi_begin(const DeviceConfig& cfg) {
 }
 
 void wifi_loop(const DeviceConfig& cfg) {
+    if (!g_enabled) {
+        return;
+    }
     unsigned long now = millis();
 
     // Futó státusz frissítése
@@ -183,6 +188,42 @@ void wifi_loop(const DeviceConfig& cfg) {
             begin_connect();
         }
     }
+}
+
+void wifi_set_enabled(bool enabled, const DeviceConfig& cfg) {
+    if (enabled) {
+        if (!g_enabled) {
+            Serial.println("[WIFI] Enabled by power-save -> reconnect");
+            g_enabled = true;
+            wifi_begin(cfg);
+        }
+        return;
+    }
+
+    if (g_enabled) {
+        g_enabled = false;
+        WiFi.disconnect(true, true);
+        WiFi.mode(WIFI_OFF);
+
+        g_target_ssid = "";
+        g_target_pass = "";
+        g_target_role = NETWORK_ROLE_OFFLINE;
+        g_connecting  = false;
+
+        g_ws.role         = NETWORK_ROLE_OFFLINE;
+        g_ws.connected    = false;
+        g_ws.ssid         = "";
+        g_ws.ip           = "";
+        g_ws.rssi_dbm     = 0;
+        g_ws.trainer_visible = false;
+        g_ws.client_visible  = false;
+
+        Serial.println("[WIFI] Disabled by power-save -> WiFi OFF.");
+    }
+}
+
+bool wifi_is_enabled() {
+    return g_enabled;
 }
 
 WifiStatus wifi_get_status() {

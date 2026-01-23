@@ -5,6 +5,7 @@
 #include <WiFi.h>
 #include <WiFiUdp.h>
 #include <time.h>
+#include <sys/time.h>
 
 // Budapest időzóna (CET + nyári időszámítás)
 static const char* TZ_BUDAPEST = "CET-1CEST,M3.5.0/2,M10.5.0/3";
@@ -37,6 +38,13 @@ static void dump_tm(const char* tag, const struct tm& t) {
            t.tm_year + 1900, t.tm_mon + 1, t.tm_mday,
            t.tm_hour, t.tm_min, t.tm_sec);
   Serial.printf("%s%s\n", tag, buf);
+}
+
+static void set_system_time_epoch_utc(time_t epoch_utc) {
+  struct timeval tv;
+  tv.tv_sec  = epoch_utc;
+  tv.tv_usec = 0;
+  settimeofday(&tv, nullptr);
 }
 
 // NTP lekérdezés: nyers UTC epoch (1970-től) visszaadása
@@ -124,11 +132,20 @@ void timeMgr_begin() {
   setenv("TZ", TZ_BUDAPEST, 1);
   tzset();
 
-  // Bootkor kiírjuk, mit lát az RTC
+  // Bootkor kiírjuk, mit lát az RTC + ebből seedeljük a system time-ot.
   struct tm t;
   m5::rtc_datetime_t dt;
   if (M5.Rtc.getDateTime(&dt) && rtc_to_tm(dt, t)) {
     dump_tm("[RTC] boot RTC = ", t);
+
+    // struct tm -> UTC epoch (mktime: local -> epoch UTC, TZ alapján)
+    time_t epoch = mktime(&t);
+    if (epoch > 1609459200 && epoch < 4102444800) { // kb. 2021..2100
+      set_system_time_epoch_utc(epoch);
+      Serial.printf("[TIME] System time seeded from RTC: %lu\n", (unsigned long)epoch);
+    } else {
+      Serial.println("[TIME] RTC epoch irreális, nem seedeljük a system time-ot.");
+    }
   } else {
     Serial.println("[RTC] boot: M5.Rtc.getDateTime() FAIL");
   }
@@ -160,6 +177,8 @@ void timeMgr_loop(bool wifiConnected) {
   if (ntp_get_epoch_utc(epoch_utc)) {
     // Ha az epoch nagyon irreális lenne, inkább nem írjuk felül az RTC-t
     if (epoch_utc > 1609459200 && epoch_utc < 4102444800) { // kb. 2021..2100
+      set_system_time_epoch_utc(epoch_utc);
+      Serial.printf("[TIME] System time set from NTP: %lu\n", (unsigned long)epoch_utc);
       set_rtc_from_utc_epoch(epoch_utc);
       g_ntp_synced_this_boot = true;
     } else {
@@ -174,13 +193,19 @@ bool timeMgr_readRtc(struct tm& out) {
   return rtc_to_tm(dt, out);
 }
 
-// Kijelzés: KÖZVETLENÜL az RTC-ből
+// Kijelzés: a rendszeridőből (settimeofday), hogy ne terheljük az I2C-t.
 void timeMgr_formatNow(String& hhmm, String& ymd) {
+  time_t now = time(nullptr);
   struct tm t;
-  if (!timeMgr_readRtc(t)) {
-    hhmm = "--:--";
-    ymd  = "----.--.--";
-    return;
+  if (now < 1609459200) {
+    // rendszeridő még nincs valid állapotban -> egyszeri RTC fallback
+    if (!timeMgr_readRtc(t)) {
+      hhmm = "--:--";
+      ymd  = "----.--.--";
+      return;
+    }
+  } else {
+    localtime_r(&now, &t);
   }
 
   char buf1[8];

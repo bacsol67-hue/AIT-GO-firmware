@@ -12,7 +12,8 @@ enum UiState {
 };
 
 // Touch poll a main loopból (hogy a rövid tap se vesszen el)
-void ui_main_touch_poll();
+// Returns true if a new press was detected in this tick.
+bool ui_main_touch_poll();
 
 void ui_begin();
 

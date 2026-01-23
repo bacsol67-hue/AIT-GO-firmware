@@ -429,22 +429,45 @@ int state_find_client_index_by_id(const String& id) {
 
 bool state_add_or_update_client(const AitClient& client) {
     int idx = state_find_client_index_by_id(client.id);
+    const bool is_new = (idx < 0);
+
     if (idx >= 0) {
         g_clients[idx] = client;
     } else {
         g_clients.push_back(client);
     }
-    return save_clients();
+
+    bool ok = save_clients();
+    if (ok && is_new) {
+        // Fresh per-client log so a newly created client always starts from block 1.
+        TrainingLog fresh;
+        fresh.schema_version        = 2;
+        fresh.last_completed_block  = 0;
+        fresh.last_block_timestamp  = 0;
+        fresh.blocks_on_last_day    = 0;
+        fresh.volume_offset_db_x10  = 0;
+        state_save_training_log(client.id, fresh);
+    }
+    return ok;
 }
 
 bool state_delete_client(const String& client_id) {
     for (size_t i = 0; i < g_clients.size(); ++i) {
         if (g_clients[i].id == client_id) {
+            // Remove per-client log
+            LittleFS.remove(log_path_for(client_id));
+
             g_clients.erase(g_clients.begin() + i);
+
             if (g_active_client_idx == (int)i) {
                 g_active_client_idx = -1;
                 save_active_index();
+            } else if (g_active_client_idx > (int)i) {
+                // Keep active index consistent after erase
+                g_active_client_idx--;
+                save_active_index();
             }
+
             return save_clients();
         }
     }
@@ -465,22 +488,21 @@ bool state_set_active_client(int index) {
 
 // --- napló be/ki ------------------------------------------------------------
 bool state_load_training_log(const String& client_id, TrainingLog& out) {
-    out.schema_version      = 2;
+    // Defaults (brand new client)
+    out.schema_version       = 2;
     out.last_completed_block = 0;
     out.last_block_timestamp = 0;
     out.blocks_on_last_day   = 0;
-    out.volume_offset_db_x10 = 50;
+    out.volume_offset_db_x10 = 0;
 
-    String p = log_path_for(client_id);
-    if (!LittleFS.exists(p)) {
-        Serial.printf("[STATE] Nincs log: %s\n", p.c_str());
-        return false;
-    }
+    const String pth = log_path_for(client_id);
 
-    File f = LittleFS.open(p, "r");
+    // Avoid repeated noisy VFS errors if the file is missing: create an initial log once.
+    File f = LittleFS.open(pth, "r");
     if (!f) {
-        Serial.printf("[STATE] Log megnyitási hiba: %s\n", p.c_str());
-        return false;
+        // Create default log for this client so subsequent reads are clean.
+        state_save_training_log(client_id, out);
+        return true;
     }
 
     DynamicJsonDocument doc(1024);
@@ -496,7 +518,7 @@ bool state_load_training_log(const String& client_id, TrainingLog& out) {
     out.last_completed_block = doc["last_completed_block"] | 0;
     out.last_block_timestamp = doc["last_block_timestamp"] | 0;
     out.blocks_on_last_day   = doc["blocks_on_last_day"]   | 0;
-    out.volume_offset_db_x10 = doc["volume_offset_db_x10"] | 50;
+    out.volume_offset_db_x10 = doc["volume_offset_db_x10"] | 0;
 
     // V0/V1 -> V2 migráció (óvatos): régi/átmeneti firmware-ek a blokk INDÍTÁSAKOR írták a logot.
     // Ez reboot után blokk-ugrást okozhatott (1 indítás után 2/20). Itt konzervatívan korrigálunk:
@@ -515,6 +537,7 @@ bool state_load_training_log(const String& client_id, TrainingLog& out) {
 
     return true;
 }
+
 
 bool state_save_training_log(const String& client_id, const TrainingLog& log) {
     String p = log_path_for(client_id);

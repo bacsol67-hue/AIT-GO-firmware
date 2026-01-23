@@ -23,6 +23,17 @@ static uint8_t   g_session_block_num  = 0;   // 1..20
 static String    g_session_client_id  = "";
 static uint32_t  g_session_start_ms   = 0;
 
+// --- Last computed volume (for UI) ---
+static bool    g_last_vol_valid = false;
+static uint8_t g_last_vol_pct_l = 0;
+static uint8_t g_last_vol_pct_r = 0;
+
+// --- Last computed target dB (for UI 1..40 scale) ---
+static bool   g_last_vol_db_valid = false;
+static float  g_last_vol_db_l = NAN;
+static float  g_last_vol_db_r = NAN;
+
+
 static uint32_t  g_pause_started_ms  = 0;
 static uint32_t  g_pause_accum_ms    = 0; // összesített pause idő (ms)
 
@@ -45,6 +56,10 @@ static bool     g_pool_exhausted_logged = false;
 // UI helper: paused state query
 bool protocol_is_session_paused() {
   return (g_proto_state == STATE_PAUSED);
+}
+
+bool protocol_is_session_active() {
+  return g_session_active;
 }
 
 static const int SESSION_BLOCKLEN_SEC = 30 * 60; // 30 perc
@@ -297,6 +312,11 @@ static void apply_session_audio_from_plan(const AitClient& client, const Trainin
   float dbL = s.vl + off;
   float dbR = s.vr + off;
 
+  // cache for UI (1..40 dB-skála)
+  g_last_vol_db_valid = true;
+  g_last_vol_db_l = dbL;
+  g_last_vol_db_r = dbR;
+
   // dB -> % (kalibrációs görbe alapján; ha nincs: 40..85 dB → 0..100%)
   float pLf = state_db_to_percent(dbL);
   float pRf = state_db_to_percent(dbR);
@@ -310,6 +330,11 @@ static void apply_session_audio_from_plan(const AitClient& client, const Trainin
   if (pR < 0) pR = 0; if (pR > 100) pR = 100;
 
   audio_set_volume_lr_percent((uint8_t)pL, (uint8_t)pR);
+
+  // cache for UI
+  g_last_vol_valid = true;
+  g_last_vol_pct_l = (uint8_t)pL;
+  g_last_vol_pct_r = (uint8_t)pR;
   Serial.printf("[PROTO] block=%u plan dB L=%.1f R=%.1f (off=%.1f) -> %% L=%d R=%d\n",
                 (unsigned)blockNo, s.vl, s.vr, off, pL, pR);
 }
@@ -657,4 +682,74 @@ void protocol_adjust_volume_offset(int dB_delta_x10) {
 void protocol_update_state() {
   // Jelenleg nincs bonyolult állapot-szinkron – teszt üzem miatt.
   proto_log("protocol_update_state() hivva");
+}
+
+// --- Volume UI helpers ---
+
+bool protocol_get_current_volume_percent_lr(uint8_t* outL, uint8_t* outR) {
+  if (!g_last_vol_valid) return false;
+  if (outL) *outL = g_last_vol_pct_l;
+  if (outR) *outR = g_last_vol_pct_r;
+  return true;
+}
+
+static uint8_t db_to_40(float db) {
+  // 1..40 skála: 1 => 46 dB, 40 => 85 dB (step = round(db) - 45)
+  if (!isfinite(db)) return 0;
+  int step = (int)lroundf(db) - 45;
+  if (step < 1) step = 1;
+  if (step > 40) step = 40;
+  return (uint8_t)step;
+}
+
+uint8_t protocol_get_current_volume_40() {
+  if (!g_last_vol_db_valid) return 0;
+  float m = (g_last_vol_db_l > g_last_vol_db_r) ? g_last_vol_db_l : g_last_vol_db_r;
+  return db_to_40(m);
+}
+
+// --- Master volume UI (1..40) ---
+void protocol_set_master_volume_40(uint8_t v40) {
+  if (v40 < 1) v40 = 1;
+  if (v40 > 40) v40 = 40;
+
+  if (!g_session_active || g_session_block_num < 1 || g_session_block_num > 20) {
+    // UI szerint tréning közben használjuk; ha nincs aktív blokk, nem állítunk.
+    return;
+  }
+
+  int idx = state_get_active_client_idx();
+  if (idx < 0) return;
+
+  AitClient client;
+  if (!state_get_client((size_t)idx, client)) return;
+
+  TrainingLog log;
+  state_load_training_log(client.id, log);
+
+  const Session& s = client.sessions[(uint8_t)(g_session_block_num - 1)];
+  float baseMaster = (s.vl > s.vr) ? s.vl : s.vr;
+  float targetMaster = 45.0f + (float)v40; // 46..85
+  float off = targetMaster - baseMaster;
+
+  int new_off_x10 = (int)lroundf(off * 10.0f);
+  log.volume_offset_db_x10 = (int16_t)new_off_x10;
+  state_save_training_log(client.id, log);
+
+  // Azonnali érvényesítés
+  apply_session_audio_from_plan(client, log, (uint8_t)g_session_block_num);
+
+  Serial.printf("[PROTO] master volume set: v40=%u => target %.1f dB, base %.1f dB, off %.1f dB (x10=%d)\n",
+                (unsigned)v40, targetMaster, baseMaster, off, new_off_x10);
+}
+
+void protocol_adjust_master_volume_40(int delta) {
+  if (delta == 0) return;
+
+  uint8_t curr = protocol_get_current_volume_40();
+  if (curr == 0) curr = 20; // fallback
+  int next = (int)curr + delta;
+  if (next < 1) next = 1;
+  if (next > 40) next = 40;
+  protocol_set_master_volume_40((uint8_t)next);
 }

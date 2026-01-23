@@ -242,6 +242,18 @@ static int  g_vol_plus_w  = 0;
 static int  g_vol_plus_h  = 0;
 static bool g_vol_btns_hit_valid = false;
 
+// Hangerő overlay (érintésre megjelenik, 30s után eltűnik)
+static bool     g_vol_overlay_visible = false;
+static uint32_t g_vol_overlay_last_touch_ms = 0;
+static const uint32_t VOLUME_OVERLAY_TIMEOUT_MS = 30000;
+
+// Slider hitbox
+static int  g_vol_slider_x = 0;
+static int  g_vol_slider_y = 0;
+static int  g_vol_slider_w = 0;
+static int  g_vol_slider_h = 0;
+static bool g_vol_slider_hit_valid = false;
+
 
 
 static const int LCD_W = 320;
@@ -426,7 +438,135 @@ static int      g_training_remaining_sec = -1;
 // --- Tréning közbeni középső perc-visszaszámláló + "track" cím ---
 // Középső nagy óra helyén: csak percek, narancs színnel.
 // A dátum helyén: a g_train_status_line (később ide kerülhet a konkrét track cím).
-static void draw_training_center_and_title();
+static void ui_clear_volume_overlay_region() {
+  if (!g_center_icon_hit_valid) return;
+
+  const int ICON_X = g_center_icon_x;
+  const int ICON_Y = g_center_icon_y;
+  const int ICON_W = g_center_icon_w;
+  const int ICON_H = g_center_icon_h;
+
+  const int BAR_W = 120;
+  const int BAR_H = 6;
+  const int y = ICON_Y + ICON_H + 2;
+  const int cx = ICON_X + ICON_W / 2;
+  const int x = cx - BAR_W / 2;
+
+  // Bar + number area
+  M5.Display.fillRect(x - 6, y - 6, BAR_W + 90, BAR_H + 30, TFT_BLACK);
+
+  // +/- button areas (konzisztens helyen, hogy geometriaváltásnál se maradjon ott régi rajz)
+  const int BTN_SZ = 40;
+  int btnY = ICON_Y + (ICON_H - BTN_SZ) / 2;
+  int minusX = 14;
+  int plusX  = LCD_W - BTN_SZ - 14;
+  M5.Display.fillRect(minusX - 2, btnY - 2, BTN_SZ + 4, BTN_SZ + 4, TFT_BLACK);
+  M5.Display.fillRect(plusX  - 2, btnY - 2, BTN_SZ + 4, BTN_SZ + 4, TFT_BLACK);
+}
+
+static void ui_draw_volume_bar(bool force) {
+  // Overlay: only while training is active AND a wired headphone is inserted.
+  const bool training_active = (g_train_remaining > 0);
+  if (!training_active || !audio_headphone_inserted() || !g_vol_overlay_visible) {
+    g_vol_btns_hit_valid = false;
+    g_vol_slider_hit_valid = false;
+    return;
+  }
+
+  static uint8_t last_v = 255;
+  uint8_t v = protocol_get_current_volume_40();
+  if (v > 40) v = 40;
+
+  if (!force && v == last_v) return;
+  last_v = v;
+
+  if (!g_center_icon_hit_valid) return;
+
+  auto& d = M5.Display;
+
+  const int ICON_X = g_center_icon_x;
+  const int ICON_Y = g_center_icon_y;
+  const int ICON_W = g_center_icon_w;
+  const int ICON_H = g_center_icon_h;
+
+  // Layout (compact)
+  const int BAR_W = 120;
+  const int BAR_H = 6;
+  const int cx = ICON_X + ICON_W / 2;
+  const int x  = cx - BAR_W / 2;
+  const int y  = ICON_Y + ICON_H + 2;
+
+  // Slider hitbox (tap-to-set)
+  g_vol_slider_x = x;
+  g_vol_slider_y = y - 2;
+  g_vol_slider_w = BAR_W;
+  g_vol_slider_h = BAR_H + 4;
+  g_vol_slider_hit_valid = true;
+
+  // +/- buttons: smaller, diszkrét
+  const int BTN_SZ = 40;
+  int btnY = ICON_Y + (ICON_H - BTN_SZ) / 2;
+  int minusX = 14;
+  int plusX  = LCD_W - BTN_SZ - 14;
+
+  g_vol_minus_x = minusX;
+  g_vol_minus_y = btnY;
+  g_vol_minus_w = BTN_SZ;
+  g_vol_minus_h = BTN_SZ;
+  g_vol_plus_x  = plusX;
+  g_vol_plus_y  = btnY;
+  g_vol_plus_w  = BTN_SZ;
+  g_vol_plus_h  = BTN_SZ;
+  g_vol_btns_hit_valid = true;
+
+  // Clear overlay region first
+  ui_clear_volume_overlay_region();
+
+  // Bar outline
+  d.drawRect(x, y, BAR_W, BAR_H, TFT_WHITE);
+
+  // Fill 1..40 across the bar
+  int fill = 0;
+  if (v >= 1) {
+    // v=1 => tiny fill; v=40 => full
+    fill = (BAR_W - 2) * (int)(v - 1) / 39;
+    if (fill < 1) fill = 1;
+  }
+  if (fill > 0) {
+    d.fillRect(x + 1, y + 1, fill, BAR_H - 2, TFT_WHITE);
+  }
+
+  // Knob
+  if (v >= 1) {
+    int knobX = x + 1 + (BAR_W - 2) * (int)(v - 1) / 39;
+    d.fillCircle(knobX, y + BAR_H / 2, 4, TFT_WHITE);
+  }
+
+  // Text: small font (fix: don't inherit DejaVu40)
+  d.setFont(&fonts::DejaVu18);
+  d.setTextSize(1);
+  d.setTextColor(TFT_WHITE, TFT_BLACK);
+  d.setTextDatum(textdatum_t::top_left);
+
+  // Value
+  char buf[8];
+  if (v == 0) snprintf(buf, sizeof(buf), "--");
+  else snprintf(buf, sizeof(buf), "%u", (unsigned)v);
+  int tx = x + BAR_W + 8;
+  int ty = y - 8;
+  d.setCursor(tx, ty);
+  d.print(buf);
+
+  // +/- symbols
+  d.setTextDatum(textdatum_t::middle_center);
+  d.drawRoundRect(minusX, btnY, BTN_SZ, BTN_SZ, 8, TFT_WHITE);
+  d.drawRoundRect(plusX,  btnY, BTN_SZ, BTN_SZ, 8, TFT_WHITE);
+  d.drawString("-", minusX + BTN_SZ / 2, btnY + BTN_SZ / 2);
+  d.drawString("+", plusX  + BTN_SZ / 2, btnY + BTN_SZ / 2);
+  d.setTextDatum(textdatum_t::top_left);
+}
+
+void draw_training_center_and_title();
 
 static void format_mmss(int total_sec, char* out, size_t out_sz) {
   if (total_sec < 0) total_sec = 0;
@@ -668,32 +808,9 @@ void draw_training_center_and_title
   g_center_icon_hit_valid = true;
   g_center_icon_last_path = iconPath;
 
-  // --- V3.0: hangerő - / + gombok a play/pause sorban (bal/jobb) ---
-  {
-    const int BTN_SZ = 56;
-    int btnY = iconY + (ICON_SZ - BTN_SZ) / 2;
-    int minusX = 16;
-    int plusX  = LCD_W - BTN_SZ - 16;
-
-    g_vol_minus_x = minusX;
-    g_vol_minus_y = btnY;
-    g_vol_minus_w = BTN_SZ;
-    g_vol_minus_h = BTN_SZ;
-    g_vol_plus_x  = plusX;
-    g_vol_plus_y  = btnY;
-    g_vol_plus_w  = BTN_SZ;
-    g_vol_plus_h  = BTN_SZ;
-    g_vol_btns_hit_valid = true;
-
-    // Csak a jelölés: '-' és '+'
-    d.setFont(&fonts::DejaVu40);
-    d.setTextSize(1);
-    d.setTextDatum(textdatum_t::middle_center);
-    d.setTextColor(TFT_WHITE, TFT_BLACK);
-    d.drawString("-", minusX + BTN_SZ / 2, btnY + BTN_SZ / 2);
-    d.drawString("+", plusX  + BTN_SZ / 2, btnY + BTN_SZ / 2);
-    d.setTextDatum(textdatum_t::top_left);
-  }
+  // Volume bar (under center icon)
+  // Full redraw path: the area might have been cleared, so always redraw if visible.
+  ui_draw_volume_bar(true);
 
   d.setTextDatum(textdatum_t::top_left);
 }
@@ -733,17 +850,17 @@ void ui_ensure_log_reset_for_active_client() {
     TrainingLog log;
     bool hasLog = state_load_training_log(client.id, log);
 
-  // V3.0: alap hangerő-eltolás +5.0 dB (ha még nem volt beállítva)
+  // V3.0: alap hangerő-eltolás 0.0 dB (ha még nem volt beállítva)
   bool fresh = (log.last_completed_block == 0 && log.last_block_timestamp == 0 && log.blocks_on_last_day == 0);
   if (hasLog && fresh && log.volume_offset_db_x10 == 0) {
-    log.volume_offset_db_x10 = 50;
+    log.volume_offset_db_x10 = 0;
     state_save_training_log(client.id, log);
   }
     if (!hasLog || log.last_completed_block >= 20 || log.last_completed_block < 0) {
         log.last_completed_block = 0;
         log.last_block_timestamp = 0;
         log.blocks_on_last_day   = 0;
-        log.volume_offset_db_x10 = 50;
+        log.volume_offset_db_x10 = 0;
         state_save_training_log(client.id, log);
     }
 }
@@ -1122,7 +1239,7 @@ void ui_begin() {
   M5.Display.setCursor(10, 10);
   M5.Display.print("AIT_GO indul...");
 }
-void ui_main_touch_poll(); // prototípus!
+
 
 void ui_loop() {
   static uint32_t last_full_draw   = 0;
@@ -1188,6 +1305,22 @@ void ui_loop() {
       last_train_sec  = remaining;
       last_train_draw = now;
       draw_training_center_countdown_tick();
+    }
+
+    // --- Hangerő overlay auto-hide (30s) ---
+    if (g_vol_overlay_visible) {
+      // Ha közben kihúzzák a fejhallgatót, azonnal tüntessük el.
+      if (!audio_headphone_inserted()) {
+        g_vol_overlay_visible = false;
+        ui_clear_volume_overlay_region();
+        g_vol_btns_hit_valid = false;
+        g_vol_slider_hit_valid = false;
+      } else if ((uint32_t)(now - g_vol_overlay_last_touch_ms) >= VOLUME_OVERLAY_TIMEOUT_MS) {
+        g_vol_overlay_visible = false;
+        ui_clear_volume_overlay_region();
+        g_vol_btns_hit_valid = false;
+        g_vol_slider_hit_valid = false;
+      }
     }
 
     // Tréning közben SOHA nem hívjuk a ui_redraw_all_immediate()-et,
@@ -1392,6 +1525,11 @@ void ui_update_training_status(const String& status_line, int remaining_sec)
     g_training_bottom_bar_initialized= false;
     g_training_ui_last_sec           = -1;
     g_train_cd_rect_ready          = false;
+
+    // Hangerő overlay belépéskor rejtett
+    g_vol_overlay_visible = false;
+    g_vol_btns_hit_valid = false;
+    g_vol_slider_hit_valid = false;
   }
 
   // 3) Tréningből kilépés -> állapot reset + full redraw
@@ -1403,6 +1541,10 @@ void ui_update_training_status(const String& status_line, int remaining_sec)
     g_training_ui_last_sec           = -1;
     g_train_cd_rect_ready          = false;
     g_dirty                          = true;
+
+    g_vol_overlay_visible = false;
+    g_vol_btns_hit_valid = false;
+    g_vol_slider_hit_valid = false;
   }
 
   was_training = training_now;
@@ -1421,12 +1563,14 @@ void ui_update_mqtt(bool connected, bool active) {
 
 
 // Touch poll (main loop vagy ui_loop végén):
-void ui_main_touch_poll() {
+bool ui_main_touch_poll() {
     auto event = M5.Touch.getDetail();
     if (event.wasPressed()) {
         Serial.printf("[UI] Touch x=%d y=%d\n", event.x, event.y);
         ui_on_touch(event.x, event.y);
+        return true;
     }
+    return false;
 }
 
 void ui_on_touch(int x, int y) {
@@ -1434,22 +1578,53 @@ void ui_on_touch(int x, int y) {
 
   const bool training_active = (g_train_remaining > 0);
 
-  // V3.0: hangerő -/+ a play/pause sorban
-  if (training_active && g_vol_btns_hit_valid) {
-    const int PAD = 12;
-    // '-'
-    if (x >= (g_vol_minus_x - PAD) && x < (g_vol_minus_x + g_vol_minus_w + PAD) &&
-        y >= (g_vol_minus_y - PAD) && y < (g_vol_minus_y + g_vol_minus_h + PAD)) {
-      Serial.println("[UI] Volume -1 dB (-)");
-      protocol_adjust_volume_offset(-10);
-      return;
+  // Hangerő overlay: tréning közben, vezetékes fejhallgatóval bármely érintésre jelenjen meg,
+  // és az utolsó érintéstől számított 30s múlva eltűnik (ui_loop kezeli).
+  if (training_active && audio_headphone_inserted()) {
+    g_vol_overlay_last_touch_ms = millis();
+    if (!g_vol_overlay_visible) {
+      g_vol_overlay_visible = true;
+      ui_draw_volume_bar(true);
     }
-    // '+'
-    if (x >= (g_vol_plus_x - PAD) && x < (g_vol_plus_x + g_vol_plus_w + PAD) &&
-        y >= (g_vol_plus_y - PAD) && y < (g_vol_plus_y + g_vol_plus_h + PAD)) {
-      Serial.println("[UI] Volume +1 dB (+)");
-      protocol_adjust_volume_offset(+10);
-      return;
+  }
+
+  // Hangerő állítás csak akkor, ha az overlay látható
+  if (training_active && g_vol_overlay_visible) {
+    const int PAD = 10;
+    // '-' / '+'
+    if (g_vol_btns_hit_valid) {
+      if (x >= (g_vol_minus_x - PAD) && x < (g_vol_minus_x + g_vol_minus_w + PAD) &&
+          y >= (g_vol_minus_y - PAD) && y < (g_vol_minus_y + g_vol_minus_h + PAD)) {
+        Serial.println("[UI] Hangerő -1");
+        protocol_adjust_master_volume_40(-1);
+        ui_draw_volume_bar(true);
+        return;
+      }
+      if (x >= (g_vol_plus_x - PAD) && x < (g_vol_plus_x + g_vol_plus_w + PAD) &&
+          y >= (g_vol_plus_y - PAD) && y < (g_vol_plus_y + g_vol_plus_h + PAD)) {
+        Serial.println("[UI] Hangerő +1");
+        protocol_adjust_master_volume_40(+1);
+        ui_draw_volume_bar(true);
+        return;
+      }
+    }
+
+    // Slider tap-to-set
+    if (g_vol_slider_hit_valid) {
+      if (x >= g_vol_slider_x && x < (g_vol_slider_x + g_vol_slider_w) &&
+          y >= g_vol_slider_y && y < (g_vol_slider_y + g_vol_slider_h)) {
+        int rel = x - g_vol_slider_x;
+        if (rel < 0) rel = 0;
+        if (rel > (g_vol_slider_w - 1)) rel = g_vol_slider_w - 1;
+        // 0..(w-1) -> 1..40
+        int step = 1 + (rel * 39 + ((g_vol_slider_w - 1) / 2)) / (g_vol_slider_w - 1);
+        if (step < 1) step = 1;
+        if (step > 40) step = 40;
+        Serial.printf("[UI] Hangerő slider -> %d\n", step);
+        protocol_set_master_volume_40((uint8_t)step);
+        ui_draw_volume_bar(true);
+        return;
+      }
     }
   }
 

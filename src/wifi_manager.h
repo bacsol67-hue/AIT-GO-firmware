@@ -31,5 +31,10 @@ void wifi_begin(const DeviceConfig& cfg);
 // tréner hálóra átváltás ha felbukkan, timeout kezelés, energiatakarék
 void wifi_loop(const DeviceConfig& cfg);
 
+// Power-save helper: hard disable/enable WiFi manager (stops scans + turns radio off).
+// When re-enabled, it will (re)start connection attempts using the provided config.
+void wifi_set_enabled(bool enabled, const DeviceConfig& cfg);
+bool wifi_is_enabled();
+
 // Státusz lekérés
 WifiStatus wifi_get_status();

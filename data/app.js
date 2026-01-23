@@ -461,7 +461,12 @@ let mockLogData = `2025-08-22 08:00:15;DEVICE_BOOT;;
 // App State
 const BASIC_VOLUME_SCHEDULE = [65,65,65,65,70,70,70,70,75,75,80,80,80,80,85,85,85,85,85,85];
 let isFormDirty = false;
-const CALIB_STEPS = [20,30,40,50,60,70,80,90];
+// Kalibrációs pontok.
+// 2026-01-19: A codec headroom helyreállítása után a hasznos tartomány lejjebb is
+// kinyílt, ezért 5/10/15% pontokat is felveszünk, hogy a 46 dBA körüli alsó cél
+// stabilan illeszthető legyen. A 100% pont szükséges, hogy a 85 dBA felső határhoz
+// (ha kell) legyen referenciapont.
+const CALIB_STEPS = [5,10,15,20,30,40,50,60,70,80,90,100];
 let currentCalibStepIndex = 0;
 let calibrationData = [];
 let currentPage = 'clients';
@@ -1282,7 +1287,7 @@ function startTestWhiteNoise() {
   isTherapyPlaybackActive = false;
   isTestPlaybackActive    = true;
 
-  fetch('/api/play?path=/whitenoise/white_noise_5min.wav')
+  fetch('/api/play?path=/pinknoise/band_limited_pink_noise_125_8000Hz_5min_matched.wav')
     .catch(e => console.warn('GET /api/play (white noise) failed', e));
 }
 
@@ -1427,7 +1432,7 @@ function startCalibration() {
   const firstPercent = CALIB_STEPS[0];
   setOutputVolume(firstPercent);
 
-  fetch('/api/play?path=/whitenoise/white_noise_5min.wav')
+  fetch('/api/play?path=/pinknoise/band_limited_pink_noise_125_8000Hz_5min_matched.wav')
     .catch(e => console.warn('GET /api/play (white noise, calib) failed', e));
 
   renderCalibWorkspace();
