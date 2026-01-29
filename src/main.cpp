@@ -65,7 +65,7 @@ void setup() {
   }
 
   // *** FONTOS VÁLTOZÁS ***
-  // AudioTask → CORE1, közepes prioritással (4), hogy az async_tcp (CPU1) ne éhezzen ki.
+  // AudioTask → CORE0, közepes prioritással (4), hogy az async_tcp (CPU1) ne éhezzen ki.
   // A nagy SD puffer miatt az audio így is stabil marad.
   BaseType_t ok = xTaskCreatePinnedToCore(
       audioTask,
@@ -74,7 +74,7 @@ void setup() {
       (void*)audioCommandQueue,
       4,              // audio prioritás (stabil, de ne éheztesse a hálózati taskokat)
       &audioTaskHandle,
-      1               // CORE1
+      0               // CORE0
   );
   if (ok != pdPASS) {
     Serial.println("[AUDIO] Hiba: AudioTask indítás sikertelen!");
@@ -102,8 +102,13 @@ void setup() {
 
 void loop() {
   M5.update();
-  bool touched = ui_main_touch_poll();
-  
+
+  // Touch activity must be detected even if UI is in a state where it ignores taps.
+  // Otherwise power-save can dim the display even though the user touched the screen.
+  bool touched_raw = (M5.Touch.getCount() > 0);
+  bool touched_ui  = ui_main_touch_poll();
+  bool touched     = touched_raw || touched_ui;
+
   // --- JAVÍTÁS: Létrehozzuk a 'now'-t rögtön az elején! ---
   uint32_t now = millis();
   // -------------------------------------------------------
@@ -174,6 +179,15 @@ void loop() {
     ui_update_network(ws.connected, ws.ip, ws.rssi_dbm);
     lastConnected = ws.connected; lastIp = ws.ip; lastRssi = ws.rssi_dbm;
   }
+
+  // Cél SSID láthatóság (scan eredmény) → csak így rajzoljuk a WiFi ikont, ha tényleg elérhető.
+  static bool lastVisible = false;
+  bool visible = ws.trainer_visible || ws.client_visible;
+  if (visible != lastVisible) {
+    ui_update_wifi_visibility(visible);
+    lastVisible = visible;
+  }
+
 
   // Szerep változás → web + MQTT mód
   static NetworkRole lastRole = NETWORK_ROLE_OFFLINE;

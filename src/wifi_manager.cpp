@@ -8,6 +8,8 @@ static bool          g_enabled          = true;
 static unsigned long g_attemptStartMs   = 0;
 static unsigned long g_lastScanMs       = 0;
 static bool          g_connecting       = false;
+static bool          g_prev_connected = false;
+static String        g_prev_ip;
 
 static String        g_target_ssid;
 static String        g_target_pass;
@@ -99,6 +101,14 @@ static void update_ws_runtime(const DeviceConfig& cfg) {
         g_ws.ip        = WiFi.localIP().toString();
         g_ws.rssi_dbm  = WiFi.RSSI();
 
+        // Log once on connect / IP change (helps web UI access)
+        if (!g_prev_connected || g_prev_ip != g_ws.ip) {
+            Serial.printf("[WIFI] Connected: SSID='%s' IP=%s RSSI=%d dBm\n",
+                          g_ws.ssid.c_str(), g_ws.ip.c_str(), g_ws.rssi_dbm);
+            g_prev_connected = true;
+            g_prev_ip = g_ws.ip;
+        }
+
         if (g_ws.ssid == cfg.trainer_ssid) {
             g_ws.role = NETWORK_ROLE_TRAINER;
         } else if (g_ws.ssid == cfg.client_ssid) {
@@ -109,6 +119,7 @@ static void update_ws_runtime(const DeviceConfig& cfg) {
     } else {
         g_ws.connected = false;
         g_ws.ip        = "";
+        g_prev_connected = false;
         g_ws.rssi_dbm  = 0;
         // role marad, amíg esetleg OFFLINE-ba nem tesszük timeout után
     }

@@ -33,6 +33,9 @@ void ui_update_time(const String& hhmm, const String& ymd);
 void ui_update_network(bool wifi_ok, const String& ip, int rssi_dbm = 0);
 inline void ui_update_network(bool wifi_ok, const String& ip) { ui_update_network(wifi_ok, ip, 0); }
 
+// True, ha a konfigurált cél SSID látható a scan-ben (akkor is, ha még nincs kapcsolat).
+void ui_update_wifi_visibility(bool visible);
+
 // Tréner IP (TRAINER módban)
 void ui_update_trainer_ip(const String& ip);
 

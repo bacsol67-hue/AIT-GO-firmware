@@ -10,6 +10,7 @@
 #include <vector>
 #include <time.h>
 #include <math.h>
+static int seconds_until_tomorrow_local(time_t now);
 
 // Egyszerűsített, "teszt üzemmódú" protokoll.
 // Cél: terápia aktiválásakor elinduljon a soron következő zenei blokk,
@@ -362,6 +363,15 @@ void protocol_loop() {
   if (!g_session_active) return;
 
   uint32_t now_ms      = millis();
+
+  // Biztonsági szabály: ha lejátszás közben kihúzzák a fejhallgatót,
+  // azonnal PAUSE módba váltunk (zene megáll + idő megáll).
+  if (g_proto_state == STATE_PLAYING && !audio_headphone_inserted()) {
+    audio_pause_playback();
+    g_pause_started_ms = now_ms;
+    g_proto_state      = STATE_PAUSED;
+  }
+
   uint32_t elapsed_sec = protocol_get_elapsed_sec(now_ms);
   int remaining        = SESSION_BLOCKLEN_SEC - (int)elapsed_sec;
   if (remaining < 0) remaining = 0;
@@ -753,3 +763,16 @@ void protocol_adjust_master_volume_40(int delta) {
   if (next > 40) next = 40;
   protocol_set_master_volume_40((uint8_t)next);
 }
+static int seconds_until_tomorrow_local(time_t now) {
+  struct tm lt;
+  localtime_r(&now, &lt);
+  lt.tm_hour = 0;
+  lt.tm_min  = 0;
+  lt.tm_sec  = 0;
+  lt.tm_mday += 1; // holnap 00:00 (helyi idő)
+  time_t tmr = mktime(&lt);
+  if (tmr <= now) return 0;
+  return (int)difftime(tmr, now);
+}
+
+

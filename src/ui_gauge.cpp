@@ -92,10 +92,8 @@ static const char* fmtTime_hhmm_from_minutes(uint32_t minutes, char* out, size_t
 }
 
 static void drawCenterIcon(M5GFX& g, UiGaugeState st, int cx, int cy, int size) {
-  // FIX03: a középső ikon legyen kicsit lejjebb, hogy ne érintse az ívet.
-  // (minden állapotra érvényes: play/pause, headphone, sandclock, done)
-  static constexpr int ICON_Y_OFFSET = 10;   // px
-  const int cy0 = cy + ICON_Y_OFFSET;
+  // FONTOS: a középső ikon Y-eltolása a layout-ban történik (c.iconCy),
+  // hogy a törlő téglalap (wipe) és maga az ikon mindig ugyanott legyen.
 
   const int r = size / 2;
   g.setColor(TFT_WHITE);
@@ -104,18 +102,18 @@ static void drawCenterIcon(M5GFX& g, UiGaugeState st, int cx, int cy, int size) 
     case UiGaugeState::RUNNING: {
       // pause: két téglalap
       int w = std::max(4, size / 5);
-      g.fillRect(cx - w - w/2, cy0 - r, w, size, TFT_WHITE);
-      g.fillRect(cx + w/2,     cy0 - r, w, size, TFT_WHITE);
+      g.fillRect(cx - w - w/2, cy - r, w, size, TFT_WHITE);
+      g.fillRect(cx + w/2,     cy - r, w, size, TFT_WHITE);
     } break;
 
     case UiGaugeState::PAUSED: {
       // play: háromszög
       int x1 = cx - r/2;
-      int y1 = cy0 - r;
+      int y1 = cy - r;
       int x2 = cx - r/2;
-      int y2 = cy0 + r;
+      int y2 = cy + r;
       int x3 = cx + r;
-      int y3 = cy0;
+      int y3 = cy;
       g.fillTriangle(x1, y1, x2, y2, x3, y3, TFT_WHITE);
     } break;
 
@@ -123,22 +121,22 @@ static void drawCenterIcon(M5GFX& g, UiGaugeState st, int cx, int cy, int size) 
       // PNG homokóra (LittleFS) – natív 40x40 köré igazítva
       const int w = 40, h = 40;
       const int x = cx - w/2;
-      const int y = cy0 - h/2;
+      const int y = cy - h/2;
       if (!draw_png_gfx(g, "/icons/sandclock.png", x, y)) {
         // fallback: egyszerű rajzolt homokóra
-        g.drawTriangle(cx - r, cy0 - r, cx + r, cy0 - r, cx, cy0, TFT_WHITE);
-        g.drawTriangle(cx - r, cy0 + r, cx + r, cy0 + r, cx, cy0, TFT_WHITE);
-        g.drawLine(cx - r, cy0 - r, cx + r, cy0 - r, TFT_WHITE);
-        g.drawLine(cx - r, cy0 + r, cx + r, cy0 + r, TFT_WHITE);
+        g.drawTriangle(cx - r, cy - r, cx + r, cy - r, cx, cy, TFT_WHITE);
+        g.drawTriangle(cx - r, cy + r, cx + r, cy + r, cx, cy, TFT_WHITE);
+        g.drawLine(cx - r, cy - r, cx + r, cy - r, TFT_WHITE);
+        g.drawLine(cx - r, cy + r, cx + r, cy + r, TFT_WHITE);
       }
     } break;
 
     case UiGaugeState::DONE: {
       // checkmark
-      g.drawLine(cx - r,     cy0,       cx - r/4,  cy0 + r, TFT_WHITE);
-      g.drawLine(cx - r/4,   cy0 + r,   cx + r,    cy0 - r, TFT_WHITE);
-      g.drawLine(cx - r,     cy0 + 1,   cx - r/4,  cy0 + r + 1, TFT_WHITE);
-      g.drawLine(cx - r/4,   cy0 + r + 1, cx + r,  cy0 - r + 1, TFT_WHITE);
+      g.drawLine(cx - r,     cy,       cx - r/4,  cy + r, TFT_WHITE);
+      g.drawLine(cx - r/4,   cy + r,   cx + r,    cy - r, TFT_WHITE);
+      g.drawLine(cx - r,     cy + 1,   cx - r/4,  cy + r + 1, TFT_WHITE);
+      g.drawLine(cx - r/4,   cy + r + 1, cx + r,  cy - r + 1, TFT_WHITE);
     } break;
 
     case UiGaugeState::READY:
@@ -146,14 +144,14 @@ static void drawCenterIcon(M5GFX& g, UiGaugeState st, int cx, int cy, int size) 
       // PNG fejhallgató (LittleFS) – natív 40x40 köré igazítva
       const int w = 40, h = 40;
       const int x = cx - w/2;
-      const int y = cy0 - h/2;
+      const int y = cy - h/2;
       if (!draw_png_gfx(g, "/icons/headphone_64x64.png", x, y)) {
         // fallback: rajzolt fejhallgató (baseline)
-        g.drawArc(cx, cy0, r, r-3, 200, 340, TFT_WHITE);
-        g.drawLine(cx - r, cy0 - r/4, cx - r, cy0 + r/2, TFT_WHITE);
-        g.drawLine(cx + r, cy0 - r/4, cx + r, cy0 + r/2, TFT_WHITE);
-        g.drawLine(cx - r, cy0 + r/2, cx - r/2, cy0 + r/2, TFT_WHITE);
-        g.drawLine(cx + r, cy0 + r/2, cx + r/2, cy0 + r/2, TFT_WHITE);
+        g.drawArc(cx, cy, r, r-3, 200, 340, TFT_WHITE);
+        g.drawLine(cx - r, cy - r/4, cx - r, cy + r/2, TFT_WHITE);
+        g.drawLine(cx + r, cy - r/4, cx + r, cy + r/2, TFT_WHITE);
+        g.drawLine(cx - r, cy + r/2, cx - r/2, cy + r/2, TFT_WHITE);
+        g.drawLine(cx + r, cy + r/2, cx + r/2, cy + r/2, TFT_WHITE);
       }
     } break;
   }
@@ -339,6 +337,18 @@ static void gauge_prepare_time_cells(M5GFX& gfx, GaugeCache& c, const char* s) {
     c.iconCy = c.timeBandY - (c.iconSize / 2) - 22;
     if (c.iconCy < c.yTop + c.iconSize / 2 + 4) c.iconCy = c.yTop + c.iconSize / 2 + 4;
   }
+
+  // --- Center icon final offset + clamping ---
+  // A középső ikont optikailag kicsit lejjebb tesszük, hogy biztosan ne
+  // vágjon bele a felső ívbe, és a törlő téglalap (wipe) ugyanott legyen,
+  // ahol maga az ikon is.
+  static constexpr int ICON_Y_OFFSET = 14; // px
+  c.iconCy += ICON_Y_OFFSET;
+
+  const int minCy = (c.cy - c.rInner) + (c.iconSize / 2) + 3; // az ív belső pereme alatt
+  const int maxCy = c.timeBandY - (c.iconSize / 2) - 6;       // a számsor felett (kis rés)
+  if (c.iconCy < minCy) c.iconCy = minCy;
+  if (c.iconCy > maxCy) c.iconCy = maxCy;
 }
 
 static void gauge_draw_time_full(M5GFX& gfx, GaugeCache& c, const char* s) {

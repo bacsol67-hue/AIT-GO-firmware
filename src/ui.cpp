@@ -205,8 +205,9 @@ static String g_date_str  = "----.--.--";
 
 static bool   g_fs_ready  = false;
 
-static bool   g_wifi_ok   = false;
-static bool   g_hp_ok     = false;
+static bool   g_wifi_ok      = false;
+static bool   g_wifi_visible = false;  // true, ha a cél SSID látható scan-ben (akkor is, ha még nincs kapcsolat)
+static bool   g_hp_ok        = false;
 static String g_ip_str    = "";
 static int    g_rssi_dbm  = 0;
 
@@ -258,6 +259,11 @@ static uint32_t g_last_ready_tick_ms = 0;
 
 static bool   g_mqtt_connected = false;
 static bool   g_mqtt_active    = false;
+
+// Ha a topbar ikonok első rajzolása LittleFS előtt fut, a PNG betöltés elbukhat.
+// Change-detect mellett ezután „sosem” rajzolnánk újra. Ezzel a flaggel tudunk
+// egyszeri kényszerített újrarajzolást kérni (pl. LittleFS ready vagy full redraw).
+static bool g_force_status_redraw = false;
 
 // redraw időzítés
 static bool     g_dirty     = true;
@@ -427,11 +433,12 @@ static const int TIME_Y   = 40;
 static const int TIME_H   = 60;
 
 // Ikon pozíciók (egyszer számoljuk ki)
-static int POS_WIFI_X = 4;
-static int POS_WIFI_Y = (TOPBAR_H - ICON_H) / 2;
-static int POS_HP_X   = POS_WIFI_X + ICON_W + 6;
+// Bal oldal sorrend: HEADPHONE, WIFI, MQTT
+static int POS_HP_X   = 4;
 static int POS_HP_Y   = (TOPBAR_H - ICON_H) / 2;
-static int POS_MQTT_X = POS_HP_X   + ICON_W + 6;
+static int POS_WIFI_X = POS_HP_X + ICON_W + 6;
+static int POS_WIFI_Y = (TOPBAR_H - ICON_H) / 2;
+static int POS_MQTT_X = POS_WIFI_X + ICON_W + 6;
 static int POS_MQTT_Y = (TOPBAR_H - ICON_H) / 2;
 
 // Akku megjelenítés helye (jobb oldal)
@@ -901,9 +908,12 @@ void draw_training_center_and_title
   // --- Ikon (play/pause/headphone) a visszaszámláló alatt ---
   // A /data/icons alatt a play/pause/headphone ikonok valójában 40x40 px-ek.
   // 64-es feltételezés esetén elcsúszik a középre igazítás.
-  const int ICON_SZ = 40;
+  // A center ikon PNG-k 64x64-esek. Ha itt kisebb mérettel számolunk,
+  // az előző ikon sarkaiból „maradék” maradhat (ghosting).
+  const int ICON_SZ = 64;
   // kis légrés a számláló és az ikon között
-  int iconY = g_train_cd_y + g_train_cd_h + 6;
+  // (ha túl közel van az ívhez, az ikon „doboz” betakarhatja az ívet)
+  int iconY = g_train_cd_y + g_train_cd_h + 14;
   const int iconMaxY = clear_bottom - ICON_SZ;
   if (iconY > iconMaxY) iconY = iconMaxY;
 
@@ -919,7 +929,12 @@ void draw_training_center_and_title
 
   // tréning képernyőn mindig újrapozicionáljuk (ready -> tréning váltáskor különben rossz helyen maradna)
   if (g_center_icon_hit_valid) {
-    d.fillRect(g_center_icon_x, g_center_icon_y, g_center_icon_w, g_center_icon_h, TFT_BLACK);
+    // A korábbi ikon teljes téglalapját töröljük (különben a sarkokban „szemetelhet” play/pause váltáskor).
+    // A pozícionálást lejjebb visszük, így ez a törlés már nem ér az ívbe.
+    const int pad = 2;
+    d.fillRect(g_center_icon_x - pad, g_center_icon_y - pad,
+               g_center_icon_w + pad * 2, g_center_icon_h + pad * 2,
+               TFT_BLACK);
   }
 
   int iconX = centerX - ICON_SZ / 2 + CENTER_ICON_X_SHIFT;
@@ -994,10 +1009,14 @@ static void refresh_wifi_icon() {
   static bool inited = false;
   static bool last_ok = false;
   const bool ok = g_wifi_ok;
-  if (inited && ok == last_ok) return;
+  if (!g_force_status_redraw) {
+    if (inited && ok == last_ok) return;
+  }
   inited = true;
   last_ok = ok;
   clear_icon_rect(POS_WIFI_X, POS_WIFI_Y);
+  // Ha a cél SSID nem látható, ne jelenítsünk meg WiFi ikont.
+  if (!g_wifi_visible) return;
   draw_png_display(ok ? ICON_WIFI_ON : ICON_WIFI_OFF, POS_WIFI_X, POS_WIFI_Y);
 }
 
@@ -1034,8 +1053,11 @@ static void refresh_hp_icon() {
   }
 
   // Csak akkor frissítünk, ha még nem rajzoltuk ki egyszer sem,
-  // vagy változott a stabil állapot.
-  if (inited && ok == g_hp_ok) return;
+  // vagy változott a stabil állapot. Kényszerített topbar redraw esetén
+  // (pl. LittleFS után) engedjük az újrarajzolást akkor is, ha ugyanaz.
+  if (!g_force_status_redraw) {
+    if (inited && ok == g_hp_ok) return;
+  }
 
   inited = true;
   g_hp_ok = ok;
@@ -1050,11 +1072,15 @@ static void refresh_mqtt_icon() {
   static bool inited = false;
   static bool last_connected = false;
   static bool last_active = false;
-  if (inited && last_connected == g_mqtt_connected && last_active == g_mqtt_active) return;
+  if (!g_force_status_redraw) {
+    if (inited && last_connected == g_mqtt_connected && last_active == g_mqtt_active) return;
+  }
   inited = true;
   last_connected = g_mqtt_connected;
   last_active = g_mqtt_active;
   clear_icon_rect(POS_MQTT_X, POS_MQTT_Y);
+  // WiFi kapcsolat nélkül MQTT ikont sem rajzolunk.
+  if (!g_wifi_visible || !g_wifi_ok) return;
   const char* mi = ICON_MQTT_OFF;
   if (g_mqtt_connected) {
     mi = g_mqtt_active ? ICON_MQTT_GREEN : ICON_MQTT_ORANGE;
@@ -1074,29 +1100,44 @@ static void refresh_logo_top() {
 
 
 static void refresh_battery() {
-  // Tréning közben nem rajzolunk (UI stabilitás).
-  if (g_train_remaining > 0) return;
-
   // Kérés: csak ikon, NINCS %, és legyen kb. dupla széles.
-  const int iconH = ICON_H;
+  // Tréning közben is látszódjon.
+  // A 24px magas ikon aránya "túl vékony" volt a TOPBAR_H=36 sávban.
+  // Emeljük a magasságot, de maradjunk a felső sávon belül.
+  const int iconH = ICON_H + 6;  // 30px
   const int iconW = ICON_W * 2;  // 48px ha ICON_W=24
-  const int y = POS_BAT_ICON_Y;
+  const int y = (TOPBAR_H - iconH) / 2;
   // A POS_BAT_ICON_X a régi (24px) ikon bal széle volt. Tartsuk a jobb szélét, ezért balra toljuk.
   const int x = POS_BAT_ICON_X - ICON_W;
+
+  // Change-detect + force redraw (LittleFS/full redraw után).
+  static bool inited = false;
+  static uint8_t last_bucket = 255;
+  static bool last_charging = false;
+
+  int pct = g_dev_batt;
+  if (pct < 0) pct = 0;
+  if (pct > 100) pct = 100;
+  const uint8_t bucket = (pct >= 70) ? 2 : (pct >= 30) ? 1 : 0; // zöld / sárga / piros
+  const bool charging = g_dev_charging;
+
+  if (!g_force_status_redraw) {
+    if (inited && bucket == last_bucket && charging == last_charging) return;
+  }
+  inited = true;
+  last_bucket = bucket;
+  last_charging = charging;
 
   // Törlés
   M5.Display.fillRect(x - 2, y - 2, iconW + 4, iconH + 4, TFT_BLACK);
 
-  // Ha még nincs valid érték, ne villogtassunk 0%-ot: rajzolunk egy "üres" ikont.
-  int pct = g_dev_batt;
-  if (pct < 0) pct = 0;
-  if (pct > 100) pct = 100;
+  // pct már clamped fent.
 
   // Test (battery body) és "pöcök"
   const int bodyX = x;
-  const int bodyY = y + 5;
+  const int bodyY = y + 6;
   const int bodyW = iconW - 6;
-  const int bodyH = iconH - 10;
+  const int bodyH = iconH - 12;
   const int tipW  = 5;
   const int tipH  = bodyH / 2;
   const int tipX  = bodyX + bodyW;
@@ -1460,12 +1501,14 @@ static void ui_redraw_all_immediate() {
   g_last_ready_tick_ms = 0;
 
   // Topbar ikonok
+  g_force_status_redraw = true;
   refresh_wifi_icon();
   refresh_hp_icon();
   refresh_mqtt_icon();
   refresh_battery();
 
   refresh_logo_top();
+  g_force_status_redraw = false;
   const bool training_active = (g_train_remaining > 0);
   if (training_active) {
     // tréning alatt nem itt rajzolunk (a training ág kezeli)
@@ -1776,6 +1819,11 @@ void ui_set_fs_ready(bool ready) {
     g_dirty    = true;
 
     if (g_fs_ready) {
+      // Kényszerített topbar redraw: ha a státusz ikonok PNG-ként már korábban
+      // próbáltak kirajzolódni LittleFS nélkül, akkor a change-detect miatt
+      // később nem frissülnének.
+      g_force_status_redraw = true;
+
       // LittleFS már elérhető → TTF betöltés
       // Nálad a Roboto-Regular.ttf a gyökérben ÉS a /fonts alatt is ott van.
       if (!ui_load_ttf("/Roboto-Regular.ttf")) {
@@ -1829,6 +1877,15 @@ void ui_update_network(bool wifi_ok, const String& ip, int rssi_dbm) {
   g_wifi_ok = wifi_ok; g_ip_str = ip; g_rssi_dbm = rssi_dbm;
   if (changed) refresh_wifi_icon();
 }
+
+void ui_update_wifi_visibility(bool visible) {
+  if (g_wifi_visible == visible) return;
+  g_wifi_visible = visible;
+  // WiFi ikon láthatósága változott → frissítjük (és ezzel együtt az MQTT-t is, mert WiFi nélkül nincs MQTT ikon)
+  refresh_wifi_icon();
+  refresh_mqtt_icon();
+}
+
 
 void ui_update_trainer_ip(const String& ip) { (void)ip; }
 
