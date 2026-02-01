@@ -8,6 +8,8 @@
 #include <SD.h>
 #include <SPI.h>
 
+#include <esp_system.h>
+
 // ESP8266Audio (ESP32-n is használható)
 #include <AudioFileSourceSD.h>
 #include <AudioGeneratorWAV.h>
@@ -98,6 +100,11 @@ static ES8388* g_es8388 = nullptr;
 static bool    g_codec_ready = false;
 static uint8_t g_dac_mask    = AUDIO_DAC_OUT_NONE;
 
+// Lejátszás állapotjelzők. Ezeket több alrész használja (pl. alternáló szűrő tick),
+// ezért a definíciójuknak a hivatkozások előtt kell szerepelnie.
+static volatile bool g_running = false;
+static volatile bool g_paused  = false;
+
 // I2S pinout nyilvántartás: HEADPHONE (Audio Module) vs SPEAKER (Core2 beépített)
 static uint8_t g_i2s_pinout_mask = AUDIO_DAC_OUT_NONE;
 
@@ -108,6 +115,133 @@ static uint8_t g_i2s_pinout_mask = AUDIO_DAC_OUT_NONE;
 // -----------------------------------------------------------------------------
 // Kalibrációs/tréning segéd: fehérzaj esetén erőltetett szimmetria (dual-mono)
 static volatile bool g_force_dual_mono = false;
+
+// -----------------------------------------------------------------------------
+// Alternating 2 kHz LP/HP filtering (music playback)
+// -----------------------------------------------------------------------------
+// Requirement:
+//   - cutoff = 2000 Hz
+//   - switch between low-pass and high-pass randomly every 0.25..2.00 s
+// Notes:
+//   - All music files are 44.1 kHz. We assume fs=44100 for coefficients.
+//   - To avoid clicks at switching, we crossfade between LP and HP outputs
+//     over a short window.
+
+static bool g_alt_filter_enabled = true;
+
+struct BiquadLR {
+  // y[n] = b0*x[n] + b1*x[n-1] + b2*x[n-2] - a1*y[n-1] - a2*y[n-2]
+  float b0 = 1.0f, b1 = 0.0f, b2 = 0.0f;
+  float a1 = 0.0f, a2 = 0.0f;
+  // DF-II transposed state per channel
+  float z1L = 0.0f, z2L = 0.0f;
+  float z1R = 0.0f, z2R = 0.0f;
+
+  inline void reset() {
+    z1L = z2L = z1R = z2R = 0.0f;
+  }
+
+  inline float processL(float x) {
+    float y = b0 * x + z1L;
+    z1L = b1 * x - a1 * y + z2L;
+    z2L = b2 * x - a2 * y;
+    return y;
+  }
+
+  inline float processR(float x) {
+    float y = b0 * x + z1R;
+    z1R = b1 * x - a1 * y + z2R;
+    z2R = b2 * x - a2 * y;
+    return y;
+  }
+};
+
+static BiquadLR g_bq_lpf;
+static BiquadLR g_bq_hpf;
+
+// Crossfade mixer: mix_lp=1 => pure LP, mix_lp=0 => pure HP
+static volatile float g_fmix_lp = 1.0f;
+static volatile float g_fmix_target = 1.0f;
+static volatile float g_fmix_step = 0.0f;
+static uint32_t g_next_filter_switch_ms = 0;
+static constexpr uint32_t k_filter_min_ms = 250;
+static constexpr uint32_t k_filter_max_ms = 2000;
+static constexpr int k_filter_xfade_samples = 441;  // 10 ms @ 44.1 kHz
+
+static bool g_alt_filter_ready = false;
+
+static inline uint32_t rand_range_u32(uint32_t a, uint32_t b_inclusive) {
+  // Arduino random(min, max) is [min, max), so +1 for inclusive.
+  if (b_inclusive <= a) return a;
+  return (uint32_t)random((long)a, (long)(b_inclusive + 1));
+}
+
+static void alt_filter_init_coeffs_44100_2k() {
+  // RBJ Audio EQ Cookbook coefficients for f0=2000 Hz, Q=0.7071, fs=44100 Hz
+  // Precomputed (normalized by a0).
+  // LPF:
+  g_bq_lpf.b0 = 0.01681915f;
+  g_bq_lpf.b1 = 0.03363830f;
+  g_bq_lpf.b2 = 0.01681915f;
+  g_bq_lpf.a1 = -1.60109240f;
+  g_bq_lpf.a2 = 0.66836894f;
+
+  // HPF:
+  g_bq_hpf.b0 = 0.81736500f;
+  g_bq_hpf.b1 = -1.63473010f;
+  g_bq_hpf.b2 = 0.81736500f;
+  g_bq_hpf.a1 = -1.60109240f;
+  g_bq_hpf.a2 = 0.66836894f;
+}
+
+static inline void alt_filter_reset_states() {
+  g_bq_lpf.reset();
+  g_bq_hpf.reset();
+}
+
+static inline void alt_filter_schedule_first(uint32_t now_ms) {
+  // Random initial mode (LP or HP)
+  bool start_lp = (rand_range_u32(0, 1) == 1);
+  g_fmix_lp = start_lp ? 1.0f : 0.0f;
+  g_fmix_target = g_fmix_lp;
+  g_fmix_step = 0.0f;
+  g_next_filter_switch_ms = now_ms + rand_range_u32(k_filter_min_ms, k_filter_max_ms);
+}
+
+static inline void alt_filter_trigger_switch(uint32_t now_ms) {
+  // Toggle target and crossfade
+  g_fmix_target = (g_fmix_target >= 0.5f) ? 0.0f : 1.0f;
+  g_fmix_step = (g_fmix_target - g_fmix_lp) / (float)k_filter_xfade_samples;
+  g_next_filter_switch_ms = now_ms + rand_range_u32(k_filter_min_ms, k_filter_max_ms);
+}
+
+static inline void alt_filter_on_play_start(uint32_t now_ms) {
+  if (!g_alt_filter_enabled || !g_alt_filter_ready) return;
+  alt_filter_reset_states();
+  alt_filter_schedule_first(now_ms);
+}
+
+static inline void alt_filter_on_play_stop() {
+  // Keep last mix value; just stop switching.
+  g_fmix_step = 0.0f;
+  g_next_filter_switch_ms = 0;
+}
+
+static inline void alt_filter_tick(uint32_t now_ms) {
+  if (!g_alt_filter_enabled || !g_alt_filter_ready) return;
+  // Only switch while music is running and not paused.
+  if (!g_running || g_paused) return;
+  if (g_next_filter_switch_ms == 0) {
+    alt_filter_schedule_first(now_ms);
+    return;
+  }
+  if ((int32_t)(now_ms - g_next_filter_switch_ms) >= 0) {
+    alt_filter_trigger_switch(now_ms);
+  }
+}
+
+// -----------------------------------------------------------------------------
+
 
 class AudioOutputI2S_LR : public AudioOutputI2S {
  public:
@@ -131,8 +265,34 @@ class AudioOutputI2S_LR : public AudioOutputI2S {
       return AudioOutputI2S::ConsumeSample(s2);
     }
 
-    int32_t l = (int32_t)lrintf((float)sample[0] * _mulL);
-    int32_t r = (int32_t)lrintf((float)sample[1] * _mulR);
+    // Apply per-channel gain first.
+    float lf = (float)sample[0] * _mulL;
+    float rf = (float)sample[1] * _mulR;
+
+    // Optional Berard-style alternating filtering (LP/HP @2kHz) for music.
+    if (g_alt_filter_enabled && g_alt_filter_ready) {
+      // Smooth crossfade when switching modes to avoid clicks.
+      if (g_fmix_step != 0.0f) {
+        g_fmix_lp += g_fmix_step;
+        if ((g_fmix_step > 0.0f && g_fmix_lp >= g_fmix_target) ||
+            (g_fmix_step < 0.0f && g_fmix_lp <= g_fmix_target)) {
+          g_fmix_lp = g_fmix_target;
+          g_fmix_step = 0.0f;
+        }
+      }
+
+      const float mixLP = g_fmix_lp;
+      const float mixHP = 1.0f - mixLP;
+      const float lpL = g_bq_lpf.processL(lf);
+      const float hpL = g_bq_hpf.processL(lf);
+      const float lpR = g_bq_lpf.processR(rf);
+      const float hpR = g_bq_hpf.processR(rf);
+      lf = lpL * mixLP + hpL * mixHP;
+      rf = lpR * mixLP + hpR * mixHP;
+    }
+
+    int32_t l = (int32_t)lrintf(lf);
+    int32_t r = (int32_t)lrintf(rf);
     if (l > 32767) l = 32767; if (l < -32768) l = -32768;
     if (r > 32767) r = 32767; if (r < -32768) r = -32768;
     int16_t s2[2] = { (int16_t)l, (int16_t)r };
@@ -167,8 +327,6 @@ static void i2s_set_pinout_for_mask(uint8_t mask) {
 static AudioFileSourceSD* g_file = nullptr;
 static AudioGenerator*    g_dec  = nullptr;
 
-static volatile bool g_running = false;
-static volatile bool g_paused  = false;
 
 static AudioOutputType g_output_type = OUTPUT_I2S;
 
@@ -190,7 +348,6 @@ static char g_now_path[AUDIO_CMD_PATH_MAX] = {0};
 // Notch filter állapot (DSP későbbi lépés)
 static bool g_notch_filters[6] = {false, false, false, false, false, false};
 
-// -----------------------------------------------------------------------------
 // SD kártya (Core2)
 // -----------------------------------------------------------------------------
 // A régi stabil firmware explicit SD.begin()-t használt. A V3 stabilizálásban
@@ -352,8 +509,9 @@ static void apply_dac_output_hw(uint8_t mask)
       out = DAC_OUTPUT_ALL;
       speaker_en = true;
     } else {
-      // NONE: no real DAC_OUTPUT_NONE in this driver; keep OUT1 selected.
-      out = DAC_OUTPUT_OUT1;
+      // NONE: emulate DAC_OUTPUT_NONE by selecting OUT2 (headphone is on OUT1)
+      // and keep the speaker amplifier OFF.
+      out = DAC_OUTPUT_OUT2;
       speaker_en = false;
     }
     // Speaker amp enable is not I2C, but keep it consistent with route.
@@ -420,6 +578,9 @@ static void cleanup_decoder()
   }
   g_running = false;
   g_paused  = false;
+
+  // Stop filter transitions when playback stops.
+  g_fmix_step = 0.0f;
 }
 
 static void ensure_i2s_output()
@@ -501,6 +662,12 @@ static void start_playback_internal(const char* path)
   g_paused  = false;
   g_track_ended = false;
 
+  // Start alternating LP/HP filtering only for music (not for prompts).
+  if (!path_is_prompts(path) && g_alt_filter_enabled && g_alt_filter_ready) {
+    alt_filter_reset_states();
+    alt_filter_schedule_first(millis());
+  }
+
   // nagyon gyors fade-in (pop/pukkanás ellen)
   const int steps = 10;
   for (int i = 1; i <= steps; i++) {
@@ -580,6 +747,12 @@ void audio_setup()
 
   // induláskor legyen teljes csend
   apply_dac_output(AUDIO_DAC_OUT_NONE);
+
+  // Prepare alternating LP/HP filter coefficients (44.1 kHz, 2 kHz cutoff)
+  // and seed RNG for random switching intervals.
+  alt_filter_init_coeffs_44100_2k();
+  g_alt_filter_ready = true;
+  randomSeed(esp_random());
 }
 
 void audioTask(void* pv)
@@ -693,6 +866,9 @@ case CMD_SET_NOTCH_FILTERS:
         }
       }
     }
+
+    // Random LP/HP switching scheduler (software filter)
+    alt_filter_tick(millis());
 
     vTaskDelay(pdMS_TO_TICKS(5));
   }
