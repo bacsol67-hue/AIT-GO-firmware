@@ -2,6 +2,8 @@
 #include <M5Unified.h>
 #include "time_mgr.h"
 
+#include "ui.h"
+
 #include <WiFi.h>
 #include <WiFiUdp.h>
 #include <time.h>
@@ -136,6 +138,7 @@ void timeMgr_begin() {
   struct tm t;
   m5::rtc_datetime_t dt;
   if (M5.Rtc.getDateTime(&dt) && rtc_to_tm(dt, t)) {
+    ui_set_rtc_ready(true);
     dump_tm("[RTC] boot RTC = ", t);
 
     // struct tm -> UTC epoch (mktime: local -> epoch UTC, TZ alapján)
@@ -147,6 +150,7 @@ void timeMgr_begin() {
       Serial.println("[TIME] RTC epoch irreális, nem seedeljük a system time-ot.");
     }
   } else {
+    ui_set_rtc_ready(false);
     Serial.println("[RTC] boot: M5.Rtc.getDateTime() FAIL");
   }
 

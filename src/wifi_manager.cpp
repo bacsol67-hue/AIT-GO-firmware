@@ -1,6 +1,7 @@
 // wifi_manager.cpp
 #include "wifi_manager.h"
 #include <WiFi.h>
+#include <ESPmDNS.h>
 #include <cstring>
 
 static WifiStatus    g_ws;
@@ -10,6 +11,7 @@ static unsigned long g_lastScanMs       = 0;
 static bool          g_connecting       = false;
 static bool          g_prev_connected = false;
 static String        g_prev_ip;
+static bool          g_mdns_started = false;
 
 static String        g_target_ssid;
 static String        g_target_pass;
@@ -107,6 +109,18 @@ static void update_ws_runtime(const DeviceConfig& cfg) {
                           g_ws.ssid.c_str(), g_ws.ip.c_str(), g_ws.rssi_dbm);
             g_prev_connected = true;
             g_prev_ip = g_ws.ip;
+
+            // mDNS: stabil elérés IP-változás esetén is: http://aitgo.local
+            if (!g_mdns_started) {
+                if (MDNS.begin("aitgo")) {
+                    MDNS.addService("http", "tcp", 80);
+                    Serial.println("[WIFI] mDNS: http://aitgo.local");
+                    g_mdns_started = true;
+                } else {
+                    Serial.println("[WIFI] mDNS start FAILED");
+                }
+            }
+
         }
 
         if (g_ws.ssid == cfg.trainer_ssid) {

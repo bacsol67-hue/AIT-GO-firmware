@@ -725,9 +725,10 @@ static void handleSessionStart(AsyncWebServerRequest* req,
   // (A tényleges indítás a készüléken a PLAY érintésre történik.)
   ui_update_training_info("", 0);
 
-  // Kényszerített újrarajzolás: webes aktiváláskor nincs touch-event
-  ui_set_state(UI_BOOTING);
-  ui_set_state(UI_TRAINING);
+  // Kényszerített újrarajzolás: webes aktiváláskor nincs touch-event.
+  // Stabil út: a protokoll állapot frissül, a UI pedig IDLE/READY ágon kirajzol.
+  protocol_update_state();
+  ui_set_state(UI_IDLE);
 
   // --- Válasz a web UI-nak ---
   DynamicJsonDocument resp(512);

@@ -8,6 +8,8 @@
 #include <SD.h>
 #include <SPI.h>
 
+#include "ui.h"
+
 #include <esp_system.h>
 
 // ESP8266Audio (ESP32-n is használható)
@@ -111,7 +113,7 @@ static uint8_t g_i2s_pinout_mask = AUDIO_DAC_OUT_NONE;
 
 // -----------------------------------------------------------------------------
 // AudioOutputI2S kiegészítés: csatornánkénti (bal/jobb) szorzó a mintákra.
-// A globális gain-t a base AudioOutputI2S (SetGain) kezeli, erre jön rá a per-channel szorzó.
+// A gain kezelést itt oldjuk meg (dezipperrel), hogy a hangerő-változtatás ne kattogjon/sercegjen.
 // -----------------------------------------------------------------------------
 // Kalibrációs/tréning segéd: fehérzaj esetén erőltetett szimmetria (dual-mono)
 static volatile bool g_force_dual_mono = false;
@@ -247,17 +249,22 @@ class AudioOutputI2S_LR : public AudioOutputI2S {
  public:
   using AudioOutputI2S::AudioOutputI2S;
 
-  void SetLRMul(float l, float r) {
-    _mulL = l; _mulR = r;
-    if (_mulL < 0) _mulL = 0;
-    if (_mulR < 0) _mulR = 0;
+  void SetLRMul(float gainL, float gainR) {
+    _gainL_tgt = gainL;
+    _gainR_tgt = gainR;
   }
-
+  void ForceLRGainNow(float gainL, float gainR) {
+    _gainL_tgt = gainL; _gainR_tgt = gainR;
+    _gainL_cur = gainL; _gainR_cur = gainR;
+  }
   virtual bool ConsumeSample(int16_t sample[2]) override {
+    // Dezipper: smooth gain changes to avoid clicks/crackles when volume changes.
+    _gainL_cur += (_gainL_tgt - _gainL_cur) * kGainSlewAlpha;
+    _gainR_cur += (_gainR_tgt - _gainR_cur) * kGainSlewAlpha;
+
     // Kalibrációs fehérzaj esetén erőltetett szimmetria (dual-mono).
-    // A cél: a zaj ne "húzzon" balra/jobbra sem mono WAV, sem L/R gain eltérés miatt.
     if (g_force_dual_mono) {
-      const float m = (_mulL + _mulR) * 0.5f;
+      const float m = (_gainL_cur + _gainR_cur) * 0.5f;
       int32_t mono = (int32_t)lrintf((float)sample[0] * m);
       if (mono > 32767) mono = 32767;
       if (mono < -32768) mono = -32768;
@@ -266,8 +273,8 @@ class AudioOutputI2S_LR : public AudioOutputI2S {
     }
 
     // Apply per-channel gain first.
-    float lf = (float)sample[0] * _mulL;
-    float rf = (float)sample[1] * _mulR;
+    float lf = (float)sample[0] * _gainL_cur;
+    float rf = (float)sample[1] * _gainR_cur;
 
     // Optional Berard-style alternating filtering (LP/HP @2kHz) for music.
     if (g_alt_filter_enabled && g_alt_filter_ready) {
@@ -300,8 +307,13 @@ class AudioOutputI2S_LR : public AudioOutputI2S {
   }
 
  private:
-  float _mulL = 1.0f;
-  float _mulR = 1.0f;
+  // Per-channel gain smoothing to avoid clicks/crackles when volume is changed
+  float _gainL_cur = 1.0f;
+  float _gainR_cur = 1.0f;
+  float _gainL_tgt = 1.0f;
+  float _gainR_tgt = 1.0f;
+  static constexpr float kGainSlewAlpha = 0.0015f; // ~15-25ms @ 44.1kHz
+
 };
 
 static AudioOutputI2S_LR* g_i2s = nullptr;  // must be declared before pinout switching
@@ -334,6 +346,8 @@ static AudioOutputType g_output_type = OUTPUT_I2S;
 static float g_gain = 0.0676f; // default ~48%
 static float g_lr_mul_l = 1.0f;
 static float g_lr_mul_r = 1.0f;
+static float g_play_gain_l = 0.0676f;
+static float g_play_gain_r = 0.0676f;
 
 static inline float percent_to_gain(uint8_t p) {
   float x = (float)p / 100.0f;
@@ -375,16 +389,19 @@ bool audio_sd_begin() {
   if (!SD.begin(SD_CS, SPI, 25000000)) {
     Serial.println("[AUDIO] SD.begin FAIL");
     g_sd_ok = false;
+    ui_set_sd_ready(false);
     return false;
   }
 
   if (SD.cardType() == CARD_NONE) {
     Serial.println("[AUDIO] SD nincs behelyezve / nem olvasható");
     g_sd_ok = false;
+    ui_set_sd_ready(false);
     return false;
   }
 
   g_sd_ok = true;
+  ui_set_sd_ready(true);
   Serial.println("[AUDIO] SD OK");
   return true;
 }
@@ -590,7 +607,8 @@ static void ensure_i2s_output()
     // Külső I2S (ES8388) esetén hagyjuk az alapértelmezett módot.
     g_i2s = new AudioOutputI2S_LR(0);
     g_i2s->SetLRMul(1.0f, 1.0f);
-    g_i2s->SetGain(0.0f);              // induláskor némítunk, majd fade-in
+    g_i2s->SetGain(1.0f);              // SetGain marad fix; a dezipper a ConsumeSample-ben dolgozik
+    g_i2s->ForceLRGainNow(0.0f, 0.0f);  // induláskor néma
   }
 
   // A pinoutot mindig az aktuális DAC útvonal szerint állítjuk.
@@ -648,8 +666,10 @@ static void start_playback_internal(const char* path)
     return;
   }
 
-  // fade-in: először 0 gain, majd pár lépésben fel
-  g_i2s->SetGain(0.0f);
+  // Fade-in / dezipper: I2S base gain stays fixed, we ramp the per-channel gain inside ConsumeSample.
+  if (g_i2s) {
+    g_i2s->ForceLRGainNow(0.0f, 0.0f);
+  }
 
   if (!g_dec->begin(g_file, g_i2s)) {
     Serial.printf("[AUDIO] Decoder begin FAIL: %s\n", path);
@@ -668,40 +688,37 @@ static void start_playback_internal(const char* path)
     alt_filter_schedule_first(millis());
   }
 
-  // nagyon gyors fade-in (pop/pukkanás ellen)
-  const int steps = 10;
-  for (int i = 1; i <= steps; i++) {
-    float gg = g_gain * (float)i / (float)steps;
-    g_i2s->SetGain(gg);
-    delay(8);
+  // Target gain (already includes LR balance).
+  if (g_i2s) {
+    g_i2s->SetLRMul(g_play_gain_l, g_play_gain_r);
   }
 
-  Serial.printf("[AUDIO] Lejátszás ELINDULT: %s (gain=%.4f, dac_route=%u)\n",
-                path, g_gain, (unsigned)g_dac_route);
+  Serial.printf("[AUDIO] Lejátszás ELINDULT: %s (gainL=%.4f gainR=%.4f, dac_route=%u)\n",
+                path, g_play_gain_l, g_play_gain_r, (unsigned)g_dac_route);
   const char* rn = (g_dac_route == AUDIO_DAC_OUT_SPEAKER) ? "SPEAKER (OUT2)" :
                    (g_dac_route == AUDIO_DAC_OUT_HEADPHONE) ? "HEADPHONE (OUT1)" :
                    "MUTE";
-  Serial.printf("[AUDIO] Route=%s, gain=%.4f\n", rn, g_gain);
+  Serial.printf("[AUDIO] Route=%s, gainL=%.4f gainR=%.4f\n", rn, g_play_gain_l, g_play_gain_r);
 }
 
 static void pause_internal()
 {
   if (!g_running) return;
   g_paused = true;
-  if (g_i2s) g_i2s->SetGain(0.0f);  // szünetben néma (ne “susogjon”)
+  if (g_i2s) g_i2s->SetLRMul(0.0f, 0.0f);  // szünetben néma (dezipper)
 }
 
 static void resume_internal()
 {
   if (!g_running) return;
   g_paused = false;
-  if (g_i2s) g_i2s->SetGain(g_gain);
+  if (g_i2s) g_i2s->SetLRMul(g_play_gain_l, g_play_gain_r);
 }
 
 static void stop_internal()
 {
   cleanup_decoder();
-  if (g_i2s) g_i2s->SetGain(0.0f);
+  if (g_i2s) g_i2s->SetLRMul(0.0f, 0.0f);
   apply_dac_output(AUDIO_DAC_OUT_NONE);
   g_track_ended = false;
 }
@@ -791,44 +808,33 @@ void audioTask(void* pv)
           break;
 
         case CMD_SET_VOLUME_PERCENT: {
-          uint8_t p = cmd.volume_percent;
-          if (p > 100) p = 100;
-          g_gain = percent_to_gain(p);
-          g_lr_mul_l = 1.0f;
-          g_lr_mul_r = 1.0f;
-          if (g_i2s) g_i2s->SetLRMul(g_lr_mul_l, g_lr_mul_r);
-          Serial.printf("[AUDIO] Requested volume: %u%% -> base_gain=%.4f (LR=1.00/1.00)\n", p, g_gain);
-          if (g_i2s && g_running && !g_paused) g_i2s->SetGain(g_gain);
+      const int percent = cmd.volume_percent;
+      const float base_gain = percent_to_gain(percent);
+      const float gl = base_gain;
+      const float gr = base_gain;
+      g_play_gain_l = gl;
+      g_play_gain_r = gr;
+      // Keep I2S base gain fixed (1.0) and dezipper inside ConsumeSample.
+      if (g_i2s) {
+        g_i2s->SetLRMul(gl, gr);
+      }
+
         } break;
 
         
         case CMD_SET_VOLUME_LR_PERCENT: {
-          uint8_t pl = cmd.volume_percent_l;
-          uint8_t pr = cmd.volume_percent_r;
-          if (pl > 100) pl = 100;
-          if (pr > 100) pr = 100;
+      const int percentL = cmd.volume_percent_l;
+      const int percentR = cmd.volume_percent_r;
+      const float base_gain = fmaxf(percent_to_gain(percentL), percent_to_gain(percentR));
+      const float gl = percent_to_gain(percentL);
+      const float gr = percent_to_gain(percentR);
+      g_play_gain_l = gl;
+      g_play_gain_r = gr;
+      // Keep I2S base gain fixed (1.0) and dezipper inside ConsumeSample.
+      if (g_i2s) {
+        g_i2s->SetLRMul(gl, gr);
+      }
 
-          float gl = percent_to_gain(pl);
-          float gr = percent_to_gain(pr);
-          float base = (gl > gr) ? gl : gr;
-
-          g_gain = base;
-          if (base <= 0.000001f) {
-            g_lr_mul_l = 0.0f;
-            g_lr_mul_r = 0.0f;
-          } else {
-            g_lr_mul_l = gl / base;
-            g_lr_mul_r = gr / base;
-          }
-
-          if (g_i2s) {
-            g_i2s->SetLRMul(g_lr_mul_l, g_lr_mul_r);
-          }
-
-          Serial.printf("[AUDIO] Requested volume LR: L=%u%% R=%u%% -> base_gain=%.4f (LR=%.3f/%.3f)\n",
-                        pl, pr, g_gain, g_lr_mul_l, g_lr_mul_r);
-
-          if (g_i2s && g_running && !g_paused) g_i2s->SetGain(g_gain);
         } break;
 
 case CMD_SET_NOTCH_FILTERS:

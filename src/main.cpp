@@ -16,6 +16,12 @@
 #include "audio_commands.h"
 #include "time_mgr.h"
 
+// Shown on the boot screen. Override via build_flags:
+//   -DAITGO_FIRMWARE_VERSION=\"v3.2-...\"
+#ifndef AITGO_FIRMWARE_VERSION
+#define AITGO_FIRMWARE_VERSION "v0.0.0"
+#endif
+
 AsyncWebServer   g_server(80);
 AsyncMqttClient  g_mqttClient;
 
@@ -25,6 +31,7 @@ TaskHandle_t     audioTaskHandle   = nullptr;
 static void init_filesystem_and_ui() {
   bool fs_ok = LittleFS.begin(true);
   Serial.println(fs_ok ? "[FS] LittleFS mounted" : "[FS] LittleFS mount FAILED");
+  ui_set_firmware_version(String(AITGO_FIRMWARE_VERSION));
   ui_begin();
   ui_set_fs_ready(fs_ok);
   ui_set_state(UI_BOOTING);
