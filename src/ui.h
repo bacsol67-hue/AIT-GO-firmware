@@ -23,6 +23,11 @@ void ui_loop();
 // FS állapot
 void ui_set_fs_ready(bool ready);
 
+// Boot / hardware status
+void ui_set_sd_ready(bool ready);
+void ui_set_rtc_ready(bool ready);
+void ui_set_firmware_version(const String& fw);
+
 // Fő státusz
 void ui_set_state(UiState st);
 

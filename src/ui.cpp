@@ -1,4 +1,5 @@
 #include <Arduino.h>
+#include <esp_mac.h>
 #include <M5Unified.h>
 #include <LittleFS.h>
 #include <FS.h>
@@ -10,6 +11,10 @@
 #include <esp_heap_caps.h>
 #include "protocol.h"  // Ezt is!
 #include "ui_gauge.h"
+
+// Boot logo: compiled RGB565 (filesystem not required)
+// The generated header must be in your PlatformIO project's include/ folder.
+#include "logo2_rgb565.h"
 
 void ui_on_touch(int x, int y);
 void ui_on_playpause_touched();
@@ -37,6 +42,10 @@ static OpenFontRender g_font;
 static uint8_t* g_ttf_buf = nullptr;
 static size_t   g_ttf_sz  = 0;
 static bool     g_ttf_ok  = false;
+
+// Boot screen: avoid repeated redraws (which can look like flicker).
+// We only redraw the *text area* when something changes during boot (FS ready, FW version, etc.).
+static bool     g_boot_text_dirty = false;
 
 // ==== Tréning overlay belső állapota ====
 
@@ -97,6 +106,15 @@ bool ui_load_ttf(const char* path) {
   Serial.printf("[UI] TTF betöltve: %s (%u byte)\n", path, (unsigned)sz);
   return true;
 }
+
+
+// Overload: try default Roboto paths for Hungarian accents.
+bool ui_load_ttf() {
+  if (ui_load_ttf("/fonts/Roboto-Regular.ttf")) return true;
+  if (ui_load_ttf("/Roboto-Regular.ttf")) return true;
+  return false;
+}
+
 
 // TTF rajzoló segédfüggvény (balra igazítva, UTF-8 támogatással)
 static void ui_draw_text_ttf_left(int x, int y, int px, const String& s,
@@ -199,6 +217,15 @@ static void ui_draw_text_centered(const String& s, int cx, int cy, int px) {
 // (PAUSED -> play ikon), míg PROTO_GATE_NO_HEADPHONE esetén UiGaugeState::READY-t (READY -> fejhallgató ikon).
 // ---- belső állapot ----
 static UiState g_ui_state = UI_IDLE;
+
+// Boot screen state
+static uint32_t g_boot_start_ms = 0;
+static bool     g_boot_drawn    = false;
+static bool     g_boot_done     = false;
+static bool     g_sd_ready      = false;
+static bool     g_rtc_ready     = false;
+static String   g_fw_version    = "";
+
 
 static String g_clock_str = "--:--";
 static String g_date_str  = "----.--.--";
@@ -1005,6 +1032,9 @@ void ui_ensure_log_reset_for_active_client() {
 }
 // ---- célzott, kis területű redraw-k ----
 static void refresh_wifi_icon() {
+  // Boot képernyőn ne legyen semmi a státuszsorban (se törlés, se ikon),
+  // különben a WiFi csatlakozás pillanatában "bevillan" a zöld ikon.
+  if (g_ui_state == UI_BOOTING) return;
   // WiFi ikon: csak változáskor rajzoljuk újra, különben villoghat.
   static bool inited = false;
   static bool last_ok = false;
@@ -1021,6 +1051,7 @@ static void refresh_wifi_icon() {
 }
 
 static void refresh_hp_icon() {
+  if (g_ui_state == UI_BOOTING) return;
   // fejhallgató ikon (jack detect) – debouncolva, hogy ne villogjon bizonytalan kontaktus / I2C glitch esetén.
   static bool inited = false;
   static bool last_raw = false;
@@ -1067,6 +1098,7 @@ static void refresh_hp_icon() {
 }
 
 static void refresh_mqtt_icon() {
+  if (g_ui_state == UI_BOOTING) return;
   // Tréning közben is látszódjon az MQTT ikon, csak ne villogjon:
   // kizárólag változáskor frissítünk (change-detect), különben nem nyúlunk hozzá.
   static bool inited = false;
@@ -1100,6 +1132,7 @@ static void refresh_logo_top() {
 
 
 static void refresh_battery() {
+  if (g_ui_state == UI_BOOTING) return;
   // Kérés: csak ikon, NINCS %, és legyen kb. dupla széles.
   // Tréning közben is látszódjon.
   // A 24px magas ikon aránya "túl vékony" volt a TOPBAR_H=36 sávban.
@@ -1309,6 +1342,152 @@ static void ui_draw_text_ttf_right(int rx, int y, int px, const String& s, uint1
   const int w = ui_ttf_est_width_px(s, px);
   ui_draw_text_ttf_left(rx - w, y, px, s, fg, bg);
 }
+// --- Boot screen ---
+
+static String ui_boot_make_serial() {
+  // Short device serial from eFuse (stable per CPU)
+  // Display on boot: keep it short to fit nicely.
+  uint64_t efuse = ESP.getEfuseMac();
+  // Use the lower 32 bits (8 hex chars) as a short SN.
+  uint32_t sn32 = (uint32_t)(efuse & 0xFFFFFFFFULL);
+  char buf[12];
+  snprintf(buf, sizeof(buf), "%08X", (unsigned)sn32);
+  return String(buf);
+}
+
+static String ui_boot_build_yyyymmdd() {
+  // Convert __DATE__ ("Mmm dd yyyy") to "yyyymmdd".
+  const char* d = __DATE__;
+  if (!d || strlen(d) < 11) return String("00000000");
+  char mon[4] = { d[0], d[1], d[2], 0 };
+  int day  = atoi(d + 4);
+  int year = atoi(d + 7);
+
+  int m = 0;
+  if      (!strcmp(mon, "Jan")) m = 1;
+  else if (!strcmp(mon, "Feb")) m = 2;
+  else if (!strcmp(mon, "Mar")) m = 3;
+  else if (!strcmp(mon, "Apr")) m = 4;
+  else if (!strcmp(mon, "May")) m = 5;
+  else if (!strcmp(mon, "Jun")) m = 6;
+  else if (!strcmp(mon, "Jul")) m = 7;
+  else if (!strcmp(mon, "Aug")) m = 8;
+  else if (!strcmp(mon, "Sep")) m = 9;
+  else if (!strcmp(mon, "Oct")) m = 10;
+  else if (!strcmp(mon, "Nov")) m = 11;
+  else if (!strcmp(mon, "Dec")) m = 12;
+
+  char buf[12];
+  snprintf(buf, sizeof(buf), "%04d%02d%02d", year, m, day);
+  return String(buf);
+}
+
+static String ui_boot_get_mac_str() {
+  uint8_t mac6[6] = {0};
+  // Base MAC (Wi-Fi STA)
+  if (esp_read_mac(mac6, ESP_MAC_WIFI_STA) != ESP_OK) {
+    // fallback: efuse mac
+    uint64_t mac = ESP.getEfuseMac();
+    for (int i = 0; i < 6; ++i) mac6[5 - i] = (mac >> (i * 8)) & 0xFF;
+  }
+  char buf[20];
+  snprintf(buf, sizeof(buf), "%02X:%02X:%02X:%02X:%02X:%02X",
+           mac6[0], mac6[1], mac6[2], mac6[3], mac6[4], mac6[5]);
+  return String(buf);
+}
+
+
+static void ui_draw_boot_screen(bool force) {
+  // Boot képernyő: logó + szövegek. Ne villogjon: ne töröljük és ne rajzoljuk újra az egész képernyőt folyamatosan.
+  // A logó nyers RGB565 tömbből jön (logo2_rgb565.h), a szövegek Roboto TTF-fel (ha LittleFS már kész).
+
+  static bool bg_drawn = false;
+  static bool logo_conv_ready = false;
+  static uint16_t logo_conv[logo2_rgb565_w * logo2_rgb565_h];
+
+  // TTF csak FS után tölthető (ha később válik elérhetővé, a következő hívás betölti)
+  if (g_fs_ready && !g_ttf_ok) {
+    ui_load_ttf();  // tries /fonts/Roboto-Regular.ttf and /Roboto-Regular.ttf
+  }
+
+  // Első rajzolás (vagy force): háttér + logó
+  if (force || !bg_drawn) {
+    M5.Display.fillScreen(TFT_BLACK);
+
+    // A nyers tömb színrendjét illesztjük a panelhez.
+    // A nyers tömb "big-endian" byte-sorrenddel készült; pushImage-hez little-endian 16 bit kell.
+    // Ezért byte-swap-ot végzünk (nem csatorna-cserét).
+    if (!logo_conv_ready) {
+      const int n = logo2_rgb565_w * logo2_rgb565_h;
+      for (int i = 0; i < n; ++i) {
+        // A generátor "big-endian" (byte-sorrend) 565 értékeket ad; az ESP32 little-endian.
+        // Itt byte-swap-ot végzünk, NEM R<->B csere!
+        uint16_t v = logo2_rgb565[i];
+        logo_conv[i] = (uint16_t)((v << 8) | (v >> 8));
+      }
+      logo_conv_ready = true;
+    }
+
+    const int logoW = logo2_rgb565_w;
+    const int logoH = logo2_rgb565_h;
+    const int logoX = (LCD_W - logoW) / 2;
+    // Logo as high as possible (user request). Keep only a minimal margin.
+    const int logoY = 2;
+
+    M5.Display.pushImage(logoX, logoY, logoW, logoH, logo_conv);
+
+    bg_drawn = true;
+  }
+
+  // A logó alatti szöveges területet minden alkalommal töröljük, különben az
+  // újrarajzolás (FS/TTF későbbi betöltése, FW string frissülése) "ráír" a korábbi
+  // tartalomra és összecsúszik.
+  {
+    const int yTextTop = 2 + logo2_rgb565_h;  // clear from logo bottom
+    if (yTextTop < LCD_H) {
+      M5.Display.fillRect(0, yTextTop, LCD_W, LCD_H - yTextTop, TFT_BLACK);
+    }
+  }
+
+  // --- Szlogen: logó alatt, a rendelkezésre álló helyhez igazítva ---
+  // A 30px-es betű túl mélyre tolta az alsó infó blokkot, ezért itt kicsit feszesebbre vesszük.
+  const int sloganPx = 28;
+  const int logoY_const = 2;
+  const int logoH_const = logo2_rgb565_h;
+  const int sloganY1 = logoY_const + logoH_const - 20;  // 1 line higher, closer to logo
+  // TTF-nél a tényleges sor-magasság nem pontosan = px, ezért adjunk biztos sortávot.
+  const int sloganLineStep = 32;
+  // A logó piros eleméhez illő szín (ha inkább zöld kell, állítsd TFT_GREEN-re).
+  const uint16_t sloganColor = 0xE904; // sampled from logo red pixels
+  ui_draw_text_ttf_center(LCD_W / 2, sloganY1,                   sloganPx, "Auditív feldolgozást", sloganColor, TFT_BLACK);
+  ui_draw_text_ttf_center(LCD_W / 2, sloganY1 + sloganLineStep,  sloganPx, "segítő tréning",       sloganColor, TFT_BLACK);
+
+  // --- Info sorok: jól olvashatóan ---
+  const int infoPx = 20;
+  int y = sloganY1 + (3 * sloganLineStep) + 6;  // a 2. sor alatt
+
+  // Biztosítsuk, hogy mindhárom info sor (FW/SN/MAC) szépen kiférjen.
+  // (Garantáljuk, hogy a MAC ne lógjon le a kijelző alján.)
+  const int infoLineStep = 26;
+  const int infoBlockH = infoLineStep * 3;
+  const int bottomMargin = 4;
+  const int maxTop = (LCD_H - bottomMargin) - infoBlockH;
+  if (y > maxTop) y = maxTop;
+
+  const String mac = ui_boot_get_mac_str();
+  const String sn  = ui_boot_make_serial();
+  const String bld = ui_boot_build_yyyymmdd();
+  const String fw  = g_fw_version.length() ? g_fw_version : String("v0.0.0");
+
+  // Order requested: FW, SN, MAC
+  ui_draw_text_ttf_left(18, y, infoPx, "FW: " + fw + " | " + bld, TFT_WHITE, TFT_BLACK);
+  y += infoLineStep;
+  ui_draw_text_ttf_left(18, y, infoPx, "SN: " + sn, TFT_WHITE, TFT_BLACK);
+  y += infoLineStep;
+  ui_draw_text_ttf_left(18, y, infoPx, "MAC: " + mac, TFT_WHITE, TFT_BLACK);
+}
+
+
 
 
 // --- Kliens alsó sáv (B/C képernyő) ---
@@ -1557,29 +1736,17 @@ static void ui_redraw_all_immediate() {
 
 // ---- PUBLIC API ----
 void ui_begin() {
-  Serial.println("[UI] Inicializálás...");
-  M5.Display.setColorDepth(16);
-  M5.Display.setTextWrap(false);
-  
-  // --- FONT / ENCODING BEÁLLÍTÁS ---
-  // UTF-8 kódolás kényszerítése a szöveghez
- 
-  // Magyar ékezetes, szép anti-aliased font (NEM TTF, beépített DejaVu)
-  M5.Display.setFont(&fonts::DejaVu18);
-  M5.Display.setTextSize(1);
+  // init
+  ui_load_ttf();
+  g_ui_state = UI_BOOTING;
+  g_boot_start_ms = millis();
+  g_boot_drawn = false;
+  g_boot_done = false;
+  g_dirty = true;
 
-  g_ui_state   = UI_BOOTING;
-  g_dirty      = true;
-  g_last_draw  = 0;
-  g_fs_ready   = false;
-  g_logo_drawn = false;
-
-  // Boot felirat kicsiben
-  M5.Display.fillScreen(TFT_BLACK);
-  M5.Display.setTextColor(TFT_WHITE, TFT_BLACK);
-  M5.Display.setCursor(10, 10);
-  M5.Display.print("AIT_GO indul...");
+  ui_draw_boot_screen(true);
 }
+
 
 
 void ui_loop() {
@@ -1591,6 +1758,26 @@ void ui_loop() {
   static uint32_t last_ready_gauge = 0;   // READY/cooldown gauge frissítés (ms)
 
   uint32_t now = millis();
+
+  // Boot screen: keep visible for a minimum time, and until filesystem is ready.
+  if (!g_boot_done && g_ui_state == UI_BOOTING) {
+    if (!g_boot_drawn) {
+      ui_draw_boot_screen(true);
+      g_boot_drawn = true;
+      g_boot_text_dirty = false;
+    } else if (g_boot_text_dirty) {
+      // Only refresh the text area (no full-screen clear), to avoid flicker.
+      ui_draw_boot_screen(false);
+      g_boot_text_dirty = false;
+    }
+    const uint32_t BOOT_MIN_MS = 10000;
+    if ((now - g_boot_start_ms) >= BOOT_MIN_MS && g_fs_ready) {
+      g_boot_done = true;
+      g_ui_state = UI_IDLE;
+      g_dirty = true;
+    }
+    return;
+  }
   bool training_active = (g_train_remaining > 0);
 
   // --- Fejhallgató ikon debounce (jack kihúzásnál) ---
@@ -1816,7 +2003,11 @@ void ui_loop() {
 void ui_set_fs_ready(bool ready) {
   if (g_fs_ready != ready) {
     g_fs_ready = ready;
-    g_dirty    = true;
+    if (g_ui_state == UI_BOOTING) {
+      g_boot_text_dirty = true;
+    } else {
+      g_dirty = true;
+    }
 
     if (g_fs_ready) {
       // Kényszerített topbar redraw: ha a státusz ikonok PNG-ként már korábban
@@ -1840,6 +2031,28 @@ void ui_set_fs_ready(bool ready) {
     }
   }
 }
+
+void ui_set_sd_ready(bool ready) {
+  if (g_sd_ready != ready) {
+    g_sd_ready = ready;
+    if (g_ui_state == UI_BOOTING) g_boot_text_dirty = true;
+  }
+}
+
+void ui_set_rtc_ready(bool ready) {
+  if (g_rtc_ready != ready) {
+    g_rtc_ready = ready;
+    if (g_ui_state == UI_BOOTING) g_boot_text_dirty = true;
+  }
+}
+
+void ui_set_firmware_version(const String& fw) {
+  if (g_fw_version != fw) {
+    g_fw_version = fw;
+    if (g_ui_state == UI_BOOTING) g_boot_text_dirty = true;
+  }
+}
+
 
 void ui_set_state(UiState st) {
   if (g_ui_state != st) { g_ui_state = st; g_dirty = true; }
