@@ -10,6 +10,12 @@
 #include <vector>
 #include <time.h>
 #include <math.h>
+// ---- master volume (dB offset) deferred persistence ----
+static bool   g_pending_vol_dirty = false;
+static String g_pending_vol_client_id;
+static int16_t g_pending_vol_off_x10 = 0;
+
+
 static int seconds_until_tomorrow_local(time_t now);
 
 // Egyszerűsített, "teszt üzemmódú" protokoll.
@@ -23,15 +29,6 @@ static bool      g_session_active     = false;
 static uint8_t   g_session_block_num  = 0;   // 1..20
 static String    g_session_client_id  = "";
 static uint32_t  g_session_start_ms   = 0;
-
-// --- Session log cache (audio quality: avoid flash writes while music is running) ---
-// Volume +/- in UI used to save TrainingLog to flash on every touch, which can stall CPU/flash
-// and cause I2S underruns ("sercegés"). We cache the log during an active session and only
-// commit it once at block end (when audio is stopped for the prompt).
-static bool       g_session_log_loaded = false;
-static bool       g_session_log_dirty  = false;
-static TrainingLog g_session_log;
-
 
 // --- Last computed volume (for UI) ---
 static bool    g_last_vol_valid = false;
@@ -145,10 +142,6 @@ ProtoStartGate protocol_check_start_gate(int* out_wait_sec, int* out_next_block)
 
   TrainingLog log;
   state_load_training_log(client.id, log);
-  // Cache the log for the duration of the active block to avoid flash I/O during playback.
-  g_session_log        = log;
-  g_session_log_loaded = true;
-  g_session_log_dirty  = false;
 
   int nextBlock = log.last_completed_block + 1;
   if (nextBlock < 1) nextBlock = 1;
@@ -357,8 +350,6 @@ static void apply_session_audio_from_plan(const AitClient& client, const Trainin
 
 void protocol_begin() {
   proto_log("protocol_begin()");
-  g_session_log_loaded = false;
-  g_session_log_dirty  = false;
   g_proto_state        = STATE_IDLE;
   g_session_active     = false;
   g_session_block_num  = 0;
@@ -442,26 +433,15 @@ void protocol_loop() {
     // --- A) Log frissítése CSAK a blokk befejezésekor ---
     {
       if (g_session_client_id.length() > 0 && g_session_block_num > 0) {
-        // Prefer cached log (may contain unsaved volume_offset changes)
         TrainingLog log;
-        if (g_session_log_loaded) {
-          log = g_session_log;
-        } else {
-          state_load_training_log(g_session_client_id, log);
-        }
+        state_load_training_log(g_session_client_id, log);
 
         time_t end_ts = get_current_timestamp();
         if (!is_time_ready(end_ts)) {
-          // Ha épp nincs idő, a blokk-idő bélyeget ne módosítsuk,
-          // de a hangerő offsetet (ha változott) mentsük el a stabilitás kedvéért.
-          proto_log("WARNING: ido nem elerheto, timestamp nem frissul a blokk vegen.");
-          if (g_session_log_dirty) {
-            log.schema_version = 2;
-            state_save_training_log(g_session_client_id, log);
-            g_session_log_dirty = false;
-          }
+          // Ha épp nincs idő, inkább ne rontsuk el a logot – marad a régi.
+          proto_log("WARNING: ido nem elerheto, log nem frissul a blokk vegen.");
         } else {
-          time_t end_day  = strip_to_local_day(end_ts);
+          time_t end_day = strip_to_local_day(end_ts);
           time_t last_day = (log.last_block_timestamp != 0) ? strip_to_local_day(log.last_block_timestamp) : 0;
 
           log.last_completed_block = g_session_block_num;
@@ -473,12 +453,7 @@ void protocol_loop() {
           }
           log.schema_version = 2;
           state_save_training_log(g_session_client_id, log);
-          g_session_log_dirty = false;
         }
-
-        // Refresh cache snapshot after commit decision
-        g_session_log        = log;
-        g_session_log_loaded = true;
       }
     }
 
@@ -497,8 +472,6 @@ void protocol_loop() {
     }
 
     g_session_active = false;
-    g_session_log_loaded = false;
-    g_session_log_dirty  = false;
     g_proto_state    = STATE_IDLE;
     g_pause_started_ms = 0;
     g_pause_accum_ms   = 0;
@@ -559,10 +532,6 @@ void protocol_handle_play() {
   // Tréning log betöltése
   TrainingLog log;
   state_load_training_log(client.id, log);
-  // Cache the log for the duration of the active block to avoid flash I/O during playback.
-  g_session_log        = log;
-  g_session_log_loaded = true;
-  g_session_log_dirty  = false;
 
   uint8_t nextBlock = (uint8_t)nextBlockChecked;
   if (nextBlock == 0) nextBlock = 1;
@@ -598,7 +567,7 @@ void protocol_handle_play() {
   audio_set_dac_output(AUDIO_DAC_OUT_HEADPHONE);
 
   // 2/a) Hangerő + szűrők a tréningterv alapján (csatornánként)
-  apply_session_audio_from_plan(client, g_session_log, nextBlock);
+  apply_session_audio_from_plan(client, log, nextBlock);
 
 
   // Első track indítása ebben a blokkban
@@ -695,13 +664,9 @@ void protocol_adjust_volume_offset(int dB_delta_x10) {
   AitClient client;
   if (!state_get_client(idx, client)) return;
 
-  // Prefer cached log during an active session (avoid flash writes while music is running)
+  // Jelenlegi log beolvasása
   TrainingLog log;
-  if (g_session_active && g_session_log_loaded && g_session_client_id == client.id) {
-    log = g_session_log;
-  } else {
-    state_load_training_log(client.id, log);
-  }
+  state_load_training_log(client.id, log);
 
   // Új offset kiszámítása, ±10 dB tartományra korlátozva
   int newval = log.volume_offset_db_x10 + dB_delta_x10;
@@ -709,15 +674,7 @@ void protocol_adjust_volume_offset(int dB_delta_x10) {
   if (newval < -100) newval = -100;  // -10.0 dB
 
   log.volume_offset_db_x10 = newval;
-
-  if (g_session_active) {
-    // Defer commit until block end (protocol_loop) to keep audio clean.
-    g_session_log        = log;
-    g_session_log_loaded = true;
-    g_session_log_dirty  = true;
-  } else {
-    state_save_training_log(client.id, log);
-  }
+  state_save_training_log(client.id, log);
 
   // Szép szöveg az UI-nak / lognak
   float delta_db = newval / 10.0f;
@@ -731,6 +688,8 @@ void protocol_adjust_volume_offset(int dB_delta_x10) {
   protocol_apply_state(msg, remaining);
 
   // Ha fut tréning blokk, a hangerőt AZONNAL állítsuk át.
+  // (A block-hoz tartozó tervet újraszámoljuk az új off= értékkel,
+  // és az audio modul gain-je frissül.)
   if (g_session_active && g_session_block_num >= 1 && g_session_block_num <= 20) {
     apply_session_audio_from_plan(client, log, (uint8_t)g_session_block_num);
   }
@@ -781,31 +740,26 @@ void protocol_set_master_volume_40(uint8_t v40) {
   AitClient client;
   if (!state_get_client((size_t)idx, client)) return;
 
-  // Prefer cached log during an active session to avoid flash writes while music is running.
   TrainingLog log;
-  if (g_session_log_loaded && g_session_client_id == client.id) {
-    log = g_session_log;
-  } else {
-    state_load_training_log(client.id, log);
-  }
+  state_load_training_log(client.id, log);
 
   const Session& s = client.sessions[(uint8_t)(g_session_block_num - 1)];
-  float baseMaster   = (s.vl > s.vr) ? s.vl : s.vr;
+  float baseMaster = (s.vl > s.vr) ? s.vl : s.vr;
   float targetMaster = 45.0f + (float)v40; // 46..85
-  float off          = targetMaster - baseMaster;
+  float off = targetMaster - baseMaster;
 
   int new_off_x10 = (int)lroundf(off * 10.0f);
   log.volume_offset_db_x10 = (int16_t)new_off_x10;
+    // DEFERRED: save only when the UI volume overlay disappears
+    g_pending_vol_dirty = true;
+    g_pending_vol_client_id = client.id;
+    g_pending_vol_off_x10 = (int16_t)new_off_x10;
 
-  // Cache + mark dirty; commit at block end (protocol_loop) when audio is already stopped.
-  g_session_log        = log;
-  g_session_log_loaded = true;
-  g_session_log_dirty  = true;
 
-  // Azonnali érvényesítés (csak audio gain frissül; nincs flash I/O)
-  apply_session_audio_from_plan(client, g_session_log, (uint8_t)g_session_block_num);
+  // Azonnali érvényesítés
+  apply_session_audio_from_plan(client, log, (uint8_t)g_session_block_num);
 
-  Serial.printf("[PROTO] master volume set (deferred save): v40=%u => target %.1f dB, base %.1f dB, off %.1f dB (x10=%d)\n",
+  Serial.printf("[PROTO] master volume set: v40=%u => target %.1f dB, base %.1f dB, off %.1f dB (x10=%d)\n",
                 (unsigned)v40, targetMaster, baseMaster, off, new_off_x10);
 }
 
@@ -829,4 +783,23 @@ static int seconds_until_tomorrow_local(time_t now) {
   time_t tmr = mktime(&lt);
   if (tmr <= now) return 0;
   return (int)difftime(tmr, now);
+}
+
+
+
+
+void protocol_commit_pending_volume() {
+  if (!g_pending_vol_dirty) return;
+
+  // load current log (or defaults) and persist the last requested offset once
+  TrainingLog log;
+  // state_load_training_log() expects a reference (not a pointer).
+  state_load_training_log(g_pending_vol_client_id, log);
+  log.volume_offset_db_x10 = g_pending_vol_off_x10;
+
+  state_save_training_log(g_pending_vol_client_id, log);
+  Serial.printf("[PROTO] volume offset committed: client=%s off_x10=%d\n",
+                g_pending_vol_client_id.c_str(), (int)g_pending_vol_off_x10);
+
+  g_pending_vol_dirty = false;
 }

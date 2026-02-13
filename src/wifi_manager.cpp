@@ -4,6 +4,8 @@
 #include <ESPmDNS.h>
 #include <cstring>
 
+static bool g_mdns_started = false;
+
 static WifiStatus    g_ws;
 static bool          g_enabled          = true;
 static unsigned long g_attemptStartMs   = 0;
@@ -11,7 +13,6 @@ static unsigned long g_lastScanMs       = 0;
 static bool          g_connecting       = false;
 static bool          g_prev_connected = false;
 static String        g_prev_ip;
-static bool          g_mdns_started = false;
 
 static String        g_target_ssid;
 static String        g_target_pass;
@@ -109,18 +110,18 @@ static void update_ws_runtime(const DeviceConfig& cfg) {
                           g_ws.ssid.c_str(), g_ws.ip.c_str(), g_ws.rssi_dbm);
             g_prev_connected = true;
             g_prev_ip = g_ws.ip;
-
-            // mDNS: stabil elérés IP-változás esetén is: http://aitgo.local
+            // mDNS: aitgo.local
             if (!g_mdns_started) {
+                // Hostname is "aitgo" -> http://aitgo.local
+                WiFi.setHostname("aitgo");
                 if (MDNS.begin("aitgo")) {
                     MDNS.addService("http", "tcp", 80);
-                    Serial.println("[WIFI] mDNS: http://aitgo.local");
+                    Serial.println("[MDNS] aitgo.local OK");
                     g_mdns_started = true;
                 } else {
-                    Serial.println("[WIFI] mDNS start FAILED");
+                    Serial.println("[MDNS] MDNS.begin failed");
                 }
             }
-
         }
 
         if (g_ws.ssid == cfg.trainer_ssid) {
