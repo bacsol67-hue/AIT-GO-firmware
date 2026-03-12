@@ -15,3 +15,4 @@
 void web_begin(AsyncWebServer* server);
 void web_set_role(NetworkRole role);
 void web_loop();
+void web_refresh_audio_cache(); // SD fájllista cache újratöltése

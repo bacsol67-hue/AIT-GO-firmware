@@ -2,6 +2,7 @@
 #include <M5Unified.h>
 #include <SD.h>
 #include <Arduino.h>
+#include "i2c_bus.h"
 
 static bool play_from_sd(const char* path) {
   File f = SD.open(path, FILE_READ);
@@ -29,22 +30,39 @@ static bool play_from_sd(const char* path) {
     return false;
   }
 
-  // Ensure speaker path is active only for prompt duration
+  // M5.Speaker az AXP192-n (rendszer busz, Wire port 0) keresztül vezérli a speaker ampot.
+  // i2c_lock() a rendszer buszt védi – az audio busz (Wire1) nem érintett itt.
+  if (!i2c_lock(500)) {
+    Serial.println("[PROMPT] I2C lock timeout during Speaker.begin - skipping prompt");
+    free(buf);
+    return false;
+  }
   M5.Speaker.begin();
   M5.Speaker.setVolume(160);
+  // playWav aszinkron: az I2S DMA-t elindítja, utána unlock biztonságos.
   M5.Speaker.playWav(buf, len, 1, -1, true);
+  i2c_unlock();
 
-  // Wait until finished (poll)
+  // Wait until finished (poll) - nincs I2C szükség a poll során
   uint32_t t0 = millis();
   while (M5.Speaker.isPlaying()) {
     delay(5);
     // safety timeout: 15s
     if (millis() - t0 > 15000) break;
   }
-  M5.Speaker.stop();
-  M5.Speaker.end();
-  M5.Speaker.setVolume(0);
-  M5.Speaker.end();
+
+  // Leállítás és cleanup I2C alatt
+  if (i2c_lock(200)) {
+    M5.Speaker.stop();
+    M5.Speaker.end();
+    M5.Speaker.setVolume(0);
+    i2c_unlock();
+  } else {
+    // best-effort: ne hagyjuk bekapcsolva az ampot
+    M5.Speaker.stop();
+    M5.Speaker.end();
+    M5.Speaker.setVolume(0);
+  }
 
   free(buf);
   return true;

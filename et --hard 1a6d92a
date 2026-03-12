@@ -1,0 +1,14 @@
+  dev                        [m 896eef0 Initial: stable audio + countdown + track chaining
+  feature/audio-normalization[m 1a6d92a [[34morigin/feature/audio-normalization[m] baseline: stable audio fix09 - no WDT reset, volume commit deferred, minor hiss remains
+  feature/power-save         [m 0d2c15e [[34morigin/feature/power-save[m] V3.0 baseline: wait HH:MM + hourglass, plan LR volume + live offset, HP detect + UI fixes
+  feature/web-ui-settings    [m 1a6d92a [[34morigin/feature/web-ui-settings[m] baseline: stable audio fix09 - no WDT reset, volume commit deferred, minor hiss remains
+  fix/boot-screen-final      [m 1a6d92a [[34morigin/fix/boot-screen-final[m: ahead 1] baseline: stable audio fix09 - no WDT reset, volume commit deferred, minor hiss remains
+  fix/stereo-stable          [m 7d54449 [[34morigin/fix/stereo-stable[m: ahead 1] UI: stabilized layout, centered icons, battery icon (3-color, no percent), ghost-free play/pause
+  fix/ui-centericon-stable   [m ae31755 [[34morigin/fix/ui-centericon-stable[m] UI: fix center play/pause icon wipe follows moved icon (no ghost, no arc overlap)
+  fix/volume-dezipper        [m af62f59 SAVE: best state (2kHz alt filters ok, reset noise improved; volume touch still crackles)
+  main                       [m 6b27fa7 [[34morigin/main[m] Initial commit — AIT-GO-firmware
+  master                     [m 896eef0 Initial: stable audio + countdown + track chaining
+  save/2026-02-01_best-audio [m af62f59 [[34morigin/save/2026-02-01_best-audio[m] SAVE: best state (2kHz alt filters ok, reset noise improved; volume touch still crackles)
+  test-audio                 [m 3a6fe43 Fix: megszólal a zene (ES8388 I2S pinout + init), UI/protocol/web frissítések
+  v3.0-baseline              [m 0d2c15e V3.0 baseline: wait HH:MM + hourglass, plan LR volume + live offset, HP detect + UI fixes
+* [32mweb-ui-clean               [m 896eef0 Initial: stable audio + countdown + track chaining

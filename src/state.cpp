@@ -70,8 +70,24 @@ static bool calib_load_from_fs() {
 }
 
 // dB -> százalék (0..100) lineáris interpolációval; ha nincs kalibráció: fallback 40..85 dB -> 0..100%
+bool state_calibration_ready() {
+  if (!g_calib_loaded) {
+    (void)calib_load_from_fs();
+  }
+  return g_calib_loaded && g_calib_n > 0;
+}
+
 float state_db_to_percent(float targetDb) {
   if (!isfinite(targetDb)) return NAN;
+
+  // === 85 dB KEMÉNY BIZTONSÁGI KORLÁT ===
+  // A fejhallgatóban soha nem szabad 85 dB felett lejátszani.
+  // Ez firmware szinten van érvényesítve, nem csak UI ellenőrzés.
+  const float DB_SAFETY_MAX = 85.0f;
+  if (targetDb > DB_SAFETY_MAX) {
+    Serial.printf("[SAFETY] dB korlat: %.1f dB > 85 dB -> levagva 85 dB-re!\n", targetDb);
+    targetDb = DB_SAFETY_MAX;
+  }
 
   // Lusta betöltés: első híváskor próbáljuk meg a fájlból betölteni.
   if (!g_calib_loaded) {
@@ -250,7 +266,7 @@ static bool load_clients() {
         for (int i = 0; i < 20; ++i) {
             c.sessions[i].vl = 0;
             c.sessions[i].vr = 0;
-            for (int k = 0; k < 6; ++k) c.sessions[i].f[k] = false;
+            for (int k = 0; k < 7; ++k) c.sessions[i].f[k] = false;
         }
         if (obj.containsKey("trainings") && obj["trainings"].is<JsonArray>()) {
             JsonArray t = obj["trainings"];
@@ -260,7 +276,7 @@ static bool load_clients() {
                 c.sessions[i].vr = s["vr"] | c.sessions[i].vr;
                 if (s["f"].is<JsonArray>()) {
                     JsonArray ff = s["f"];
-                    for (int k = 0; k < 6 && k < (int)ff.size(); ++k) {
+                    for (int k = 0; k < 7 && k < (int)ff.size(); ++k) {
                         c.sessions[i].f[k] = ff[k] | c.sessions[i].f[k];
                     }
                 }
@@ -308,7 +324,7 @@ static bool save_clients() {
                 s["vl"] = c.sessions[i].vl;
                 s["vr"] = c.sessions[i].vr;
                 JsonArray ff = s.createNestedArray("f");
-                for (int k=0;k<6;k++) ff.add(c.sessions[i].f[k]);
+                for (int k=0;k<7;k++) ff.add(c.sessions[i].f[k]);
             }
         }
     }
@@ -483,6 +499,14 @@ bool state_set_active_client(int index) {
     if (index >= (int)g_clients.size()) return false;
 
     g_active_client_idx = index;
+
+    // Keep per-client 'active' flag in sync (useful for UI/debug).
+    for (size_t i = 0; i < g_clients.size(); ++i) {
+        g_clients[i].active = ((int)i == index);
+    }
+
+    // Persist both active index and updated clients.json.
+    save_clients();
     return save_active_index();
 }
 
@@ -519,6 +543,7 @@ bool state_load_training_log(const String& client_id, TrainingLog& out) {
     out.last_block_timestamp = doc["last_block_timestamp"] | 0;
     out.blocks_on_last_day   = doc["blocks_on_last_day"]   | 0;
     out.volume_offset_db_x10 = doc["volume_offset_db_x10"] | 0;
+    out.activated_epoch      = doc["activated_epoch"]      | 0;
 
     // V0/V1 -> V2 migráció (óvatos): régi/átmeneti firmware-ek a blokk INDÍTÁSAKOR írták a logot.
     // Ez reboot után blokk-ugrást okozhatott (1 indítás után 2/20). Itt konzervatívan korrigálunk:
@@ -554,6 +579,7 @@ bool state_save_training_log(const String& client_id, const TrainingLog& log) {
     doc["last_block_timestamp"] = log.last_block_timestamp;
     doc["blocks_on_last_day"]   = log.blocks_on_last_day;
     doc["volume_offset_db_x10"] = log.volume_offset_db_x10;
+    doc["activated_epoch"]      = log.activated_epoch;
 
     size_t n = serializeJson(doc, f);
     f.close();

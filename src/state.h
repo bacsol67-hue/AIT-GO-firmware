@@ -37,7 +37,7 @@ struct Diagnostics {
  */
 struct Session {
     bool active = true;
-    bool f[6] = {false, false, false, false, false, false};
+    bool f[7] = {false, false, false, false, false, false, false};  // notch filters: 8k,4k,3k,2k,1.5k,1k,750
     float vl = 0;      // bal fül dB
     float vr = 0;      // jobb fül dB
 };
@@ -74,12 +74,14 @@ struct TrainingLog {
     time_t last_block_timestamp = 0;
     int blocks_on_last_day = 0;
     int16_t volume_offset_db_x10 = 0;
+    uint32_t activated_epoch = 0; // trainer activation time (epoch), 0 if never
 };
 
 // ---- API ----
 
 // Kalibráció: dB -> % (0..100)
 float state_db_to_percent(float targetDb);
+bool  state_calibration_ready();   // true ha van betoltott, ervenyes kalibracios gorbe
 
 // Kalibrációs görbe cache érvénytelenítése (pl. calibration.json mentése után)
 void state_calibration_invalidate();

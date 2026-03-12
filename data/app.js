@@ -1,4 +1,7 @@
 // === HARDEN (non-invasive) ===
+// APP VERSION – console.log-ban látható, így biztos tudni melyik verzió fut
+const APP_JS_VERSION = '2026-03-12-v5';
+console.log('[APP] app.js version:', APP_JS_VERSION);
 window.addEventListener('unhandledrejection', e => { try{console.warn('Unhandled promise (ignored):', e.reason);}catch(_){}});
 window.addEventListener('error', e => { try{console.warn('Window error (soft):', e.message || e.error);}catch(_){}});
 
@@ -11,7 +14,7 @@ const mockStrings = {
     "language_name": "Magyar",
     "language_label": "Nyelv",
     "nav_clients": "Kliensek",
-    "nav_calibration": "Kalibráció",
+    "nav_calibration": "Fejhallgató",
     "nav_activate": "Aktiválás",
     "nav_log": "Napló",
     "volume_set_for_age_asd": "Egységes hangerő beállítva (alacsony életkor / autizmus spektrumzavar miatt).",
@@ -59,6 +62,14 @@ const mockStrings = {
     "no_data_available": "Nincs adat",
     "clients_title": "Kliensek",
     "new_client_btn": "Új Kliens Hozzáadása",
+    "clients_add_new": "Új kliens hozzáadása",
+    "clients_table_edit": "Szerkesztés",
+    "clients_table_play": "Indítás",
+    "clients_table_done": "Befejezett",
+    "clients_table_filters": "Szűrők",
+    "clients_table_eta": "Várható vége",
+    "clients_refresh": "Frissítés",
+    "clients_table_delete": "Törlés",
     "datasheet_title": "Kliens Adatlap",
     "basic_info_title": "Alapadatok",
     "name_label": "Név",
@@ -112,7 +123,7 @@ const mockStrings = {
     "medical_warning": "Figyelmeztetés: Az eredmények az ép hallástartományon kívüli értékeket tartalmaznak. Orvosi/audiológiai kivizsgálás javasolt.",
     "clients_instructions": "Itt történik a tréning személyre szabása, az audiogramok kiértékelése és a 10 napos tréning pontos beállítása. Új kliens hozzáadásához kattints a gombra, vagy válassz egy meglévőt a szerkesztéshez.",
     "sync_instructions": "Ezen az oldalon tudja a kiválasztott kliensek adatait az AIT-GO eszközre másolni. Ellenőrizze az eszköz állapotát és válassza ki a szinkronizálandó klienseket.",
-    "log_instructions": "Az eseménynapló az eszköz működése közbeni fontosabb eseményeket rögzíti, mint például a munkamenetek indítása vagy a Bluetooth kapcsolat állapota.",
+    "log_instructions": "Tréning haladás és audio szűrők aktuális állapota. Az adatok a Frissítés gombbal szinkronizálhatók.",
     "calib_title": "Fejhallgató Kalibráció",
     "calib_instructions": "Helyezze a zajszintmérőt a fejhallgató fülpárnájára. A kalibráció elindítása után a rendszer automatikusan beállítja a hangerőszinteket. Minden szintnél írja be a műszeren leolvasott dB értéket, majd kattintson a 'Rögzít' gombra.",
     "calib_start_btn": "Kalibráció Indítása",
@@ -126,9 +137,17 @@ const mockStrings = {
     "calib_complete_title": "Kalibráció Befejezve",
     "calib_complete_text": "Az értékek rögzítve. A mentéshez kattintson a lenti gombra.",
     "calib_success_notification": "Kalibráció sikeresen mentve!",
-    "log_title": "Eseménynapló",
-    "log_refresh_btn": "Napló Frissítése",
-    "log_download_btn": "Napló Letöltése (CSV)",
+    "calib_hp_section_title": "Fejhallgató Adatai",
+    "calib_hp_type_label": "Fejhallgató típusa",
+    "calib_hp_type_placeholder": "pl. AKG K271, Sennheiser HD 280...",
+    "calib_hp_serial_label": "Azonosító / sorozatszám",
+    "calib_hp_serial_placeholder": "pl. SN-20240312-01",
+    "calib_hp_notes_label": "Megjegyzés",
+    "calib_hp_notes_placeholder": "pl. bal pár, padded ear cushion...",
+    "calib_training_active_warning": "⚠️ Tréning aktív – kalibráció nem indítható lejátszás közben",
+    "log_title": "Tréning Napló",
+    "log_refresh_btn": "Frissítés",
+    "log_download_btn": "Exportálás (CSV)",
     "log_clear_btn": "Napló Törlése",
     "log_clear_confirm": "Biztosan törli a teljes eseménynaplót az eszközről? Ez a művelet nem vonható vissza.",
     "log_cleared_notification": "Napló sikeresen törölve.",
@@ -153,10 +172,27 @@ const mockStrings = {
     "calibration_title": "Fejhallgató kalibráció",
   "calibration_subtitle": "dBFS alapú hangerőbeállítás és tesztlejátszás",
 
+  "alt_filters_enabled_label": "Berard alul/felül-áteresztő szűrés alkalmazása",
+  "alt_filters_enabled_hint": "Zene ellenőrzéshez ideiglenesen kikapcsolható. A notch (lyuk)szűrők ettől függetlenek.",
+
+  "notch_filter_label": "Notch (lyuk) szűrők – valós idejű vezérlés",
+  "notch_filter_hint": "Jelöljön meg egy vagy több frekvenciát a lyukszűrő azonnali alkalmazásához lejátszás közben (Q=4, max. 2 aktív notch egyidejűleg).",
+
   "calibration_test_section_title": "Hangerő és tesztlejátszás",
   "calibration_target_volume_label": "Cél hangerő",
   "calibration_set_label": "Beállítva",
   "calibration_slider_hint": "A csúszkával a fejhallgató aktuális hangerőszintjét állítod.",
+  "test_volume_scale_label": "Hangerő szint (1–40 / 46–85 dB)",
+  "test_pink_noise_btn": "Rózsaszínzaj",
+  "test_sweep_btn": "Sweep teszt",
+  "test_channel_check_btn": "Jobb/Bal ellenőrzés",
+  "test_music_prev": "Előző",
+  "test_music_next": "Következő",
+  "test_music_play": "Zene lejátszás",
+  "test_stop_btn": "Leállítás",
+  "test_no_music": "Nincs zene az SD kártyán",
+  "test_channel_checking": "Csatorna ellenőrzés folyamatban...",
+  "calib_no_calib_warning": "⚠️ Nincs mentett kalibráció – tréning nem indítható!",
 
   "calibration_test_white_noise_btn": "Teszt fehérzaj",
   "calibration_test_music_btn": "Teszt zene",
@@ -168,7 +204,7 @@ const mockStrings = {
     "language_name": "English",
     "language_label": "Language",
     "nav_clients": "Clients",
-    "nav_calibration": "Calibration",
+    "nav_calibration": "Headphone",
     "nav_activate": "Activation",
     "nav_log": "Log",
     "volume_set_for_age_asd": "Flat volume set (due to young age / autism spectrum disorder).",
@@ -213,6 +249,12 @@ const mockStrings = {
     "no_data_available": "No data available",
     "clients_title": "Clients",
     "new_client_btn": "Add New Client",
+    "clients_add_new": "Add new client",
+    "clients_table_edit": "Edit",
+    "clients_table_play": "Start",
+    "clients_table_done": "Completed",
+    "clients_table_filters": "Filters",
+    "clients_table_eta": "Expected end",
     "datasheet_title": "Client Datasheet",
     "basic_info_title": "Basic Info",
     "name_label": "Name",
@@ -266,7 +308,7 @@ const mockStrings = {
     "medical_warning": "Warning: Results contain values outside the normal hearing range. Medical/audiological examination is recommended.",
     "clients_instructions": "This is where the training is personalized, audiograms are evaluated, and the 10-day training plan is precisely configured. To add a new client, click the button, or select an existing one to edit.",
     "sync_instructions": "On this page, you can copy the selected clients' data to the AIT-GO device. Please check the device status and select the clients to sync.",
-    "log_instructions": "The event log records important events during the device's operation, such as session starts or Bluetooth connection status.",
+    "log_instructions": "Training progress and current audio filter status. Use the Refresh button to sync data.",
     "calib_title": "Headphone Calibration",
     "calib_instructions": "Place the sound level meter on the headphone's earcup. After starting the calibration, the system will automatically set the volume levels. At each level, enter the measured dB value, then click the 'Record' button.",
     "calib_start_btn": "Start Calibration",
@@ -280,9 +322,17 @@ const mockStrings = {
     "calib_complete_title": "Calibration Complete",
     "calib_complete_text": "The values have been recorded. Click the button below to save.",
     "calib_success_notification": "Calibration saved successfully!",
-    "log_title": "Event Log",
-    "log_refresh_btn": "Refresh Log",
-    "log_download_btn": "Download Log (CSV)",
+    "calib_hp_section_title": "Headphone Details",
+    "calib_hp_type_label": "Headphone model",
+    "calib_hp_type_placeholder": "e.g. AKG K271, Sennheiser HD 280...",
+    "calib_hp_serial_label": "ID / serial number",
+    "calib_hp_serial_placeholder": "e.g. SN-20240312-01",
+    "calib_hp_notes_label": "Notes",
+    "calib_hp_notes_placeholder": "e.g. left pair, padded ear cushion...",
+    "calib_training_active_warning": "⚠️ Training active – calibration cannot be started during playback",
+    "log_title": "Training Log",
+    "log_refresh_btn": "Refresh",
+    "log_download_btn": "Export (CSV)",
     "log_clear_btn": "Clear Log",
     "log_clear_confirm": "Are you sure you want to delete the entire event log from the device? This action cannot be undone.",
     "log_cleared_notification": "Log cleared successfully.",
@@ -307,10 +357,27 @@ const mockStrings = {
     "calibration_title": "Headphone Calibration",
   "calibration_subtitle": "dBFS-based volume control and test playback",
 
+  "alt_filters_enabled_label": "Apply Berard low/high-pass switching filters",
+  "alt_filters_enabled_hint": "You can temporarily disable this for subjective music checking. Notch filters are independent.",
+
+  "notch_filter_label": "Notch filters – real-time control",
+  "notch_filter_hint": "Select one or more frequencies to apply notch filtering during playback (Q=4, max. 2 active notch filters simultaneously).",
+
   "calibration_test_section_title": "Volume and Test Playback",
   "calibration_target_volume_label": "Target loudness",
   "calibration_set_label": "Set to",
   "calibration_slider_hint": "Use the slider to set the current headphone loudness.",
+  "test_volume_scale_label": "Volume level (1–40 / 46–85 dB)",
+  "test_pink_noise_btn": "Pink noise",
+  "test_sweep_btn": "Sweep test",
+  "test_channel_check_btn": "L/R check",
+  "test_music_prev": "Previous",
+  "test_music_next": "Next",
+  "test_music_play": "Play music",
+  "test_stop_btn": "Stop",
+  "test_no_music": "No music on SD card",
+  "test_channel_checking": "Channel check in progress...",
+  "calib_no_calib_warning": "⚠️ No calibration saved – training cannot start!",
 
   "calibration_test_white_noise_btn": "Test white noise",
   "calibration_test_music_btn": "Test music",
@@ -340,7 +407,7 @@ function loadClientsFromStorage() {
     if (!raw) return null;
     const parsed = JSON.parse(raw);
     if (!Array.isArray(parsed)) return null;
-    return parsed;
+    return parsed.map(normalizeClient);
   } catch (e) {
     console.warn('[Clients] Failed to parse localStorage data', e);
     return null;
@@ -355,13 +422,44 @@ function saveClientsToStorage() {
   }
 }
 
+// --- Kliens adat normalizálás ---
+// Biztosítja, hogy az audiogram tömbök mindig 11 elemesek,
+// a trainings.f tömbök mindig 7 elemesek (750 Hz hozzáadva),
+// és az összes kötelező mező létezik.
+// Hívandó: betöltés és mentés előtt is.
+function normalizeClient(c) {
+  if (!c) return c;
+  // audiogram: mindkét fül 11 elem (AUDIOGRAM_FREQUENCIES hossza)
+  if (!c.audiogram) c.audiogram = { l: [], r: [] };
+  if (!Array.isArray(c.audiogram.l) || c.audiogram.l.length !== 11) {
+    const old = Array.isArray(c.audiogram.l) ? c.audiogram.l : [];
+    c.audiogram.l = Array.from({length:11}, (_, i) => (typeof old[i] === 'number' ? old[i] : 0));
+  }
+  if (!Array.isArray(c.audiogram.r) || c.audiogram.r.length !== 11) {
+    const old = Array.isArray(c.audiogram.r) ? c.audiogram.r : [];
+    c.audiogram.r = Array.from({length:11}, (_, i) => (typeof old[i] === 'number' ? old[i] : 0));
+  }
+  // diagnostics
+  if (!c.diagnostics) c.diagnostics = { asd:false, stuttering:false, hasAudiogram:false };
+  // trainings: 20 session, f tömb 7 elemű
+  if (!Array.isArray(c.trainings)) c.trainings = [];
+  while (c.trainings.length < 20) c.trainings.push({vl:65, vr:65, f:Array(7).fill(false)});
+  c.trainings.forEach(s => {
+    if (!s) return;
+    if (!Array.isArray(s.f)) s.f = Array(7).fill(false);
+    // 6 elemű régi f tömb -> 7 elemre bővítés (index 6 = 750 Hz, alapból false)
+    while (s.f.length < 7) s.f.push(false);
+  });
+  return c;
+}
+
 async function fetchClientsFromDevice() {
   try {
     const resp = await fetch('/api/clients', { cache: 'no-cache' });
     if (!resp.ok) return null;
     const data = await resp.json();
     if (!Array.isArray(data)) return null;
-    return data;
+    return data.map(normalizeClient);
   } catch (e) {
     console.warn('[Clients] Failed to load from device', e);
     return null;
@@ -467,6 +565,41 @@ let isFormDirty = false;
 // stabilan illeszthető legyen. A 100% pont szükséges, hogy a 85 dBA felső határhoz
 // (ha kell) legyen referenciapont.
 const CALIB_STEPS = [5,10,15,20,30,40,50,60,70,80,90,100];
+
+// --- Notch filter mapping ---
+// Firmware stores filter flags in a fixed (legacy) order.
+// UI shows them ascending, so we must map between UI<->device order.
+// firmware notch_freq_for_index(): 0:1000, 1:1500, 2:2000, 3:3000, 4:4000, 5:8000, 6:750
+const FILTERS_UI = [750, 1000, 1500, 2000, 3000, 4000, 8000];
+// Filter bit order matches firmware index order (for session plan checkboxes)
+const FILTERS_DEVICE = [1000, 1500, 2000, 3000, 4000, 8000, 750];
+
+function filterDeviceIdx(hz) {
+  const i = FILTERS_DEVICE.indexOf(hz);
+  return i >= 0 ? i : 0;
+}
+
+function formatHzChip(hz) {
+  if (hz === 750)  return '750';
+  if (hz === 1000) return '1k';
+  if (hz === 1500) return '1.5k';
+  return `${Math.round(hz / 1000)}k`;
+}
+
+// Per-client logs fetched from the device (single source of truth)
+const LOG_CACHE = {}; // id -> TrainingLog
+
+async function fetchClientLog(clientId){
+  try{
+    const _r = await fetch(`/api/log?id=${encodeURIComponent(clientId)}&t=${Date.now()}`, { cache: 'no-store' });
+    const res = _r.ok ? await _r.json() : null;
+    if (res && res.ok && res.log) {
+      LOG_CACHE[String(clientId)] = res.log;
+    }
+  } catch(_){
+    // ignore
+  }
+}
 let currentCalibStepIndex = 0;
 let calibrationData = [];
 let currentPage = 'clients';
@@ -497,9 +630,10 @@ async function fetchDeviceStatus() {
       // fejhallgató kalibráció állapota
       calib_ready: !!s.calib_ready,
 
-      // aktív kliens az eszközön
-      active_client_id:   s.active_client_id   || null,
-      active_client_name: s.active_client_name || null,
+      // aktív kliens az eszközön (kompatibilis több fw verzióval)
+      active_idx: (typeof s.active_idx === 'number') ? s.active_idx : -1,
+      active_client_id:   s.active_client_id   || s.active_id || null,
+      active_client_name: s.active_client_name || s.active_name || null,
     };
   } catch (e) {
     console.warn('[Status] Failed to load from device', e);
@@ -650,33 +784,264 @@ function changeLanguage(langCode) {
   renderPage(currentPage);
 }
 
+// ============================================================
+// Teszt szekció állapot
+// ============================================================
+let g_testMusicList   = [];   // [{path, title}]
+let g_testMusicIndex  = 0;    // aktuális zene indexe
+let g_testMode        = null; // 'pink' | 'sweep' | 'music' | 'channel' | null
+let g_channelCheckTimer = null;
+let g_channelCheckStep  = 0;  // 0=jobb, 1=bal, 2=kész
+
+// 1-40 skála -> dB (46..85)
+function vol40ToDb(v40) { return 45 + Math.max(1, Math.min(40, v40)); }
+// dB -> 1-40 skála
+function dbToVol40(db)  { return Math.round(Math.max(1, Math.min(40, db - 45))); }
+
 function setupCalibrationTestControls() {
   const slider = document.getElementById('test-volume');
-  const number = document.getElementById('test-volume-number');
+  if (!slider) return;
 
-  if (!slider || !number) return;
+  // --- Csúszka frissítés ---
+  function updateVolDisplay() {
+    const v40 = parseInt(slider.value, 10);
+    const db  = vol40ToDb(v40);
+    const el40 = document.getElementById('test-vol-display-40');
+    const elDb = document.getElementById('test-vol-display-db');
+    if (el40) el40.textContent = v40;
+    if (elDb) elDb.textContent = db + ' dB';
 
-  // induláskor a számmező vegye át a csúszka értékét
-  number.value = slider.value;
+    // Ha aktív lejátszás van, azonnal alkalmazza
+    if (g_testMode && g_testMode !== 'channel') {
+      const pct = getPercentForDb(db);
+      if (!isNaN(pct)) {
+        g_allowLiveOutputVolume = true;
+        setOutputVolume(Math.round(pct));
+      }
+    }
+  }
 
-  // csúszka mozgatásakor frissítjük a számmezőt
-  slider.addEventListener('input', () => {
-    number.value = slider.value;
-  });
+  slider.addEventListener('input', updateVolDisplay);
+  updateVolDisplay();
 
-  // számmező módosításakor frissítjük a csúszkát
-  number.addEventListener('change', () => {
-    let v = parseInt(number.value, 10);
-    if (isNaN(v)) return;
+  // --- Zenelista betöltése ---
+  function loadMusicList() {
+    return fetch('/api/files')
+      .then(r => r.json())
+      .then(j => {
+        const files = Array.isArray(j.files) ? j.files : (Array.isArray(j) ? j : []);
+        g_testMusicList = files
+          .filter(f => typeof f === 'string' ? /\.(wav|mp3)$/i.test(f) : /\.(wav|mp3)$/i.test(f.path||f.name||''))
+          .map(f => {
+            const path = typeof f === 'string' ? f : (f.path || f.name);
+            const title = path.split('/').pop().replace(/\.[^.]+$/, '');
+            return { path, title };
+          });
+        updateMusicUI();
+      })
+      .catch(() => { g_testMusicList = []; updateMusicUI(); });
+  }
 
-    const min = parseInt(slider.min, 10);
-    const max = parseInt(slider.max, 10);
+  function updateMusicUI() {
+    const titleEl = document.getElementById('test-music-title');
+    const indexEl = document.getElementById('test-music-index');
+    if (!g_testMusicList.length) {
+      if (titleEl) titleEl.textContent = getText('test_no_music');
+      if (indexEl) indexEl.textContent = '';
+      return;
+    }
+    const cur = g_testMusicList[g_testMusicIndex];
+    if (titleEl) titleEl.textContent = cur ? cur.title : '—';
+    if (indexEl) indexEl.textContent = `${g_testMusicIndex + 1} / ${g_testMusicList.length}`;
+  }
 
-    if (v < min) v = min;
-    if (v > max) v = max;
+  setTimeout(loadMusicList, 400); // késleltetés
 
-    slider.value = String(v);
-    number.value = String(v);
+  // --- Mód gombok vizuális állapota ---
+  function setActiveMode(mode) {
+    g_testMode = mode;
+    ['btn-pink-noise','btn-sweep','btn-music-play'].forEach(id => {
+      const el = document.getElementById(id);
+      if (el) el.classList.remove('active-toggle');
+    });
+    if (mode === 'pink')  { const el = document.getElementById('btn-pink-noise');  if (el) el.classList.add('active-toggle'); }
+    if (mode === 'sweep') { const el = document.getElementById('btn-sweep');        if (el) el.classList.add('active-toggle'); }
+    if (mode === 'music') { const el = document.getElementById('btn-music-play');   if (el) el.classList.add('active-toggle'); }
+    const btnPlay = document.getElementById('btn-music-play');
+    if (btnPlay) btnPlay.textContent = (mode === 'music') ? '⏸' : '▶';
+  }
+
+  // --- Leállítás ---
+  function stopAll() {
+    stopChannelCheck();
+    fetch('/api/calibration/stop', { method: 'POST' }).catch(() => {});
+    g_allowLiveOutputVolume = false;
+    isTestPlaybackActive = false;
+    isTherapyPlaybackActive = false;
+    setActiveMode(null);
+    const statusEl = document.getElementById('channel-check-status');
+    if (statusEl) { statusEl.style.display = 'none'; statusEl.textContent = ''; }
+  }
+
+  // --- Hangerő alkalmazása a csúszka alapján ---
+  function applyCurrentVolume() {
+    const v40 = parseInt(slider.value, 10);
+    const db  = vol40ToDb(v40);
+    const pct = getPercentForDb(db);
+    g_allowLiveOutputVolume = true;
+    if (!isNaN(pct)) setOutputVolume(Math.round(pct));
+  }
+
+  // --- Lejátszás indítók ---
+  function startPinkNoise() {
+    stopAll();
+    applyCurrentVolume();
+    isTestPlaybackActive = true;
+    fetch('/api/calibration/start', { method:'POST',
+      headers:{'Content-Type':'application/json'}, body:'{}' })
+      .then(r => r.json())
+      .then(j => { if (!j.ok) alert('Zajfájl nem található az SD kártyán!'); })
+      .catch(() => {});
+    setActiveMode('pink');
+  }
+
+  function startSweep() {
+    stopAll();
+    applyCurrentVolume();
+    isTestPlaybackActive = true;
+    fetch('/api/play', {
+      method: 'GET',
+      headers: {'Content-Type':'application/json'}
+    });
+    // /api/play?path=... GET endpoint
+    const path = encodeURIComponent('/sweeping/test-sweep-20Hzto9kHz.wav');
+    fetch(`/api/play?path=${path}`)
+      .then(r => r.json())
+      .then(j => { if (!j.ok) alert('Sweep fájl nem található: /sweeping/test-sweep-20Hzto9kHz.wav'); })
+      .catch(() => {});
+    setActiveMode('sweep');
+  }
+
+  function startMusic() {
+    if (!g_testMusicList.length) { alert(t('test_no_music')); return; }
+    stopAll();
+    applyCurrentVolume();
+    isTestPlaybackActive = true;
+    const track = g_testMusicList[g_testMusicIndex];
+    const path = encodeURIComponent(track.path);
+    fetch(`/api/play?path=${path}`)
+      .then(r => r.json())
+      .then(j => { if (!j.ok) alert('Nem sikerült lejátszani: ' + track.title); })
+      .catch(() => {});
+    setActiveMode('music');
+    updateMusicUI();
+  }
+
+  // --- Csatorna ellenőrzés (szinuszos beep, generált) ---
+  function stopChannelCheck() {
+    if (g_channelCheckTimer) { clearTimeout(g_channelCheckTimer); g_channelCheckTimer = null; }
+    g_channelCheckStep = 0;
+  }
+
+  function startChannelCheck() {
+    stopAll();
+    applyCurrentVolume();
+    isTestPlaybackActive = true;
+    g_testMode = 'channel';
+    g_channelCheckStep = 0;
+
+    const statusEl = document.getElementById('channel-check-status');
+    if (statusEl) statusEl.style.display = 'block';
+
+    function playStep() {
+      if (g_testMode !== 'channel') return;
+
+      const v40 = parseInt(slider.value, 10);
+      const db  = vol40ToDb(v40);
+      const pct = getPercentForDb(db);
+      const pctR = Math.round(isNaN(pct) ? 50 : pct);
+
+      if (g_channelCheckStep === 0) {
+        // Jobb oldal: 1000 Hz, csak R csatorna
+        if (statusEl) statusEl.innerHTML = '🔊 <strong>JOBB oldal</strong> – 1000 Hz';
+        fetch('/api/output', {
+          method: 'POST',
+          headers: {'Content-Type':'application/json'},
+          body: JSON.stringify({ percent_l: 0, percent_r: pctR, allow_during_playback: true })
+        }).catch(() => {});
+        const path = encodeURIComponent('/system/beep_right_1000hz.wav');
+        // fallback: ha nincs WAV, a backend CMD_BEEP-et küldjük
+        fetch('/api/beep', {
+          method: 'POST',
+          headers: {'Content-Type':'application/json'},
+          body: JSON.stringify({ freq_hz: 1000, duration_ms: 1500, channel: 'right' })
+        }).catch(() => {});
+        g_channelCheckStep = 1;
+        g_channelCheckTimer = setTimeout(playStep, 2500);
+
+      } else if (g_channelCheckStep === 1) {
+        // Bal oldal: 500 Hz, csak L csatorna
+        if (statusEl) statusEl.innerHTML = '🔊 <strong>BAL oldal</strong> – 500 Hz';
+        fetch('/api/output', {
+          method: 'POST',
+          headers: {'Content-Type':'application/json'},
+          body: JSON.stringify({ percent_l: pctR, percent_r: 0, allow_during_playback: true })
+        }).catch(() => {});
+        fetch('/api/beep', {
+          method: 'POST',
+          headers: {'Content-Type':'application/json'},
+          body: JSON.stringify({ freq_hz: 500, duration_ms: 1500, channel: 'left' })
+        }).catch(() => {});
+        g_channelCheckStep = 2;
+        g_channelCheckTimer = setTimeout(playStep, 2500);
+
+      } else {
+        // Kész - visszaállítjuk szimmetrikus hangerőre
+        fetch('/api/output', {
+          method: 'POST',
+          headers: {'Content-Type':'application/json'},
+          body: JSON.stringify({ percent_l: pctR, percent_r: pctR, allow_during_playback: true })
+        }).catch(() => {});
+        if (statusEl) statusEl.innerHTML = '✅ Csatorna ellenőrzés kész';
+        g_testMode = null;
+        g_channelCheckStep = 0;
+        setTimeout(() => {
+          if (statusEl) statusEl.style.display = 'none';
+        }, 2000);
+      }
+    }
+
+    playStep();
+  }
+
+  // --- Eseményfigyelők ---
+  document.querySelectorAll('[data-action]').forEach(btn => {
+    // Csak a teszt szekcióban lévő gombok
+    if (!btn.closest('.card')) return;
+    btn.addEventListener('click', (e) => {
+      const action = btn.dataset.action;
+      if (action === 'toggle-pink-noise') {
+        if (g_testMode === 'pink') stopAll(); else startPinkNoise();
+      } else if (action === 'toggle-sweep') {
+        if (g_testMode === 'sweep') stopAll(); else startSweep();
+      } else if (action === 'music-play-toggle') {
+        if (g_testMode === 'music') stopAll(); else startMusic();
+      } else if (action === 'music-prev') {
+        if (g_testMusicList.length) {
+          g_testMusicIndex = (g_testMusicIndex - 1 + g_testMusicList.length) % g_testMusicList.length;
+          if (g_testMode === 'music') startMusic(); else updateMusicUI();
+        }
+      } else if (action === 'music-next') {
+        if (g_testMusicList.length) {
+          g_testMusicIndex = (g_testMusicIndex + 1) % g_testMusicList.length;
+          if (g_testMode === 'music') startMusic(); else updateMusicUI();
+        }
+      } else if (action === 'start-channel-check') {
+        startChannelCheck();
+      } else if (action === 'test-stop') {
+        stopAll();
+      }
+    });
   });
 }
 
@@ -707,6 +1072,11 @@ function renderPage(pageId, navElement = null) {
         fetch('/api/stop').catch(() => {});
       }
     } catch (_) {}
+  }
+
+  // Ha a kliensek oldalról lépünk el, leállítjuk az élő session poll-t
+  if (leavingPage === 'clients' && pageId !== 'clients') {
+    stopLiveSessionPoll();
   }
 
   if (navElement) {
@@ -805,22 +1175,463 @@ function drawAudiogram(side) {
 // --- PAGE RENDERERS ---
 function renderClientListPage(){
   const contentArea = document.getElementById('content-area');
-  let clientRows = mockClients.map(c => `<tr><td>${c.name}</td><td><button class="btn" data-page-id="datasheet_${c.id}">${getText('edit_btn')}</button></td></tr>`).join('');
+
+  const maxClients = 3;
+  const canAdd = (mockClients.length < maxClients);
+
+  const pencilSvg = `
+    <svg xmlns="http://www.w3.org/2000/svg" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+      <path d="M12 20h9"></path>
+      <path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4 12.5-12.5z"></path>
+    </svg>`;
+  const playSvg = `
+    <svg xmlns="http://www.w3.org/2000/svg" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+      <polygon points="6 3 20 12 6 21 6 3"></polygon>
+    </svg>`;
+
+  const plusSvg = `
+    <svg xmlns="http://www.w3.org/2000/svg" width="44" height="44" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+      <line x1="12" y1="5" x2="12" y2="19"></line>
+      <line x1="5" y1="12" x2="19" y2="12"></line>
+    </svg>`;
+
+  const trashSvg = `
+    <svg xmlns="http://www.w3.org/2000/svg" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+      <polyline points="3 6 5 6 21 6"></polyline>
+      <path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"></path>
+      <path d="M10 11v6"></path>
+      <path d="M14 11v6"></path>
+      <path d="M9 6V4a1 1 0 0 1 1-1h4a1 1 0 0 1 1 1v2"></path>
+    </svg>`;
+
+  const thEditSvg = pencilSvg.replace('width="18" height="18"', 'width="16" height="16"');
+  const thPlaySvg = playSvg.replace('width="18" height="18"', 'width="16" height="16"');
+  const thTrashSvg = trashSvg.replace('width="18" height="18"', 'width="16" height="16"');
+  const plusCard = `
+    <div class="client-add-row">
+      <button class="client-add-card" data-page-id="datasheet_new" ${canAdd ? "" : "disabled"} aria-label="${getText('clients_add_new')}">
+        ${plusSvg}
+      </button>
+      <div class="client-add-text">
+        <div class="client-add-title">${getText('clients_add_new')}</div>
+        <div class="client-add-sub">${canAdd ? "" : "(max. 3 kliens / családi tréning)"}</div>
+      </div>
+    </div>
+  `;
+
+// Display labels are derived from FILTERS_UI/FILTERS_DEVICE mapping.
+
+  function getFilterChips(client){
+    try{
+      if (!client || !Array.isArray(client.trainings)) return '';
+      const usedHz = new Set();
+      client.trainings.forEach(s => {
+        if (s && Array.isArray(s.f)) {
+          // s.f is stored in FILTERS_DEVICE order
+          s.f.forEach((on, di) => { if (on && FILTERS_DEVICE[di]) usedHz.add(FILTERS_DEVICE[di]); });
+        }
+      });
+      const chips = [...usedHz]
+        .sort((a,b)=>a-b)
+        .map(hz => `<span class="chip">${formatHzChip(hz)}</span>`)
+        .join(' ');
+      return chips || `<span class="muted">—</span>`;
+    } catch(_){
+      return `<span class="muted">—</span>`;
+    }
+  }
+
+  function getDoneInfo(clientId){
+    const log = LOG_CACHE[String(clientId)];
+    if (!log) return { n: 0, has: false };
+    let n = parseInt(log.last_completed_block || 0, 10);
+    if (!Number.isFinite(n)) n = 0;
+    n = Math.max(0, Math.min(20, n));
+    return { n, has: true };
+  }
+
+  function getEta(clientId, isActive){
+    if (!isActive) return '—';
+    const log = LOG_CACHE[String(clientId)];
+    if (!log || !log.activated_epoch) return '—';
+    const t0 = parseInt(log.activated_epoch, 10);
+    if (!Number.isFinite(t0) || t0 <= 0) return '—';
+    const finish = new Date((t0 + 10*24*3600) * 1000);
+    // keep the original HU look (YYYY. MM. DD.)
+    const yyyy = finish.getFullYear();
+    const mm = String(finish.getMonth()+1).padStart(2,'0');
+    const dd = String(finish.getDate()).padStart(2,'0');
+    return `${yyyy}. ${mm}. ${dd}.`;
+  }
+  
+// Remove stale per-client cache entries after clients are deleted/recreated
+function pruneClientLocalCache(validIds){
+  try{
+    const ids = new Set((validIds||[]).map(v=>String(v)));
+    const keysToRemove = [];
+    for (let i=0;i<localStorage.length;i++){
+      const k = localStorage.key(i);
+      if (!k) continue;
+      if (k.startsWith('client_done_') || k.startsWith('client_eta_')) {
+        const id = k.substring(k.lastIndexOf('_')+1);
+        if (!ids.has(String(id))) keysToRemove.push(k);
+      }
+    }
+    keysToRemove.forEach(k=>localStorage.removeItem(k));
+    if (ids.size===0){
+      localStorage.removeItem('active_client_id');
+      localStorage.removeItem('active_client_name');
+    }
+  }catch(_){}
+}
+
+async function refreshClientsPage() {
+    // Frissítsük a kliens listát az eszközről + aktív kliens állapotot
+    try {
+      // kis "soft" jelzés: a gombon disabled
+      const btn = document.querySelector('.clients-footer button[data-action="refresh-clients"]');
+      if (btn) { btn.disabled = true; btn.dataset._oldText = btn.textContent; btn.textContent = '...'; }
+
+      const fromDevice = await fetchClientsFromDevice();
+      if (fromDevice) {
+        mockClients = fromDevice;
+        saveClientsToStorage();
+      }
+
+      const status = await fetchDeviceStatus();
+      // cache status for rendering (do not trust stale localStorage after reboot / delete)
+      window.__clientsLastStatus = status;
+      // Fetch per-client logs from device (done/ETA come from here, not localStorage)
+      await Promise.all((mockClients || []).map(c => fetchClientLog(c.id)));
+} catch (e) {
+      console.warn('[Clients] refresh failed', e);
+    } finally {
+      try{
+        const btn = document.querySelector('.clients-footer button[data-action="refresh-clients"]');
+        if (btn) { btn.disabled = false; btn.textContent = btn.dataset._oldText || getText('clients_refresh'); }
+      }catch(_){}
+      renderPage('clients');
+    }
+  }
+  function pruneClientLocalCache(validIds){
+    try{
+      const ids = new Set((validIds||[]).map(v=>String(v)));
+      const keysToRemove = [];
+      for (let i=0;i<localStorage.length;i++){
+        const k = localStorage.key(i);
+        if (!k) continue;
+        if (k.startsWith('client_done_') || k.startsWith('client_eta_')) {
+          const id = k.substring(k.lastIndexOf('_')+1);
+          if (!ids.has(String(id))) keysToRemove.push(k);
+        }
+      }
+      keysToRemove.forEach(k=>localStorage.removeItem(k));
+      if (ids.size===0){
+        // extra safety: remove any leftover activation cache
+        localStorage.removeItem('active_client_id');
+        localStorage.removeItem('active_client_name');
+      }
+    }catch(_){}
+  }
+
+
+
+
+
+    const __st = window.__clientsLastStatus || {};
+  const activeId = (__st.active_client_id !== undefined && __st.active_client_id !== null && __st.active_client_id !== '') ? String(__st.active_client_id) : null;
+  let clientRows = mockClients.map((c, idx) => {
+    const di = getDoneInfo(c.id);
+    const done = di.n;
+    const doneHas = di.has;
+    const isActive = (activeId && String(c.id) === activeId);
+    const eta = getEta(c.id, isActive);
+    const doneText = (!doneHas && done===0 && eta==='—' && !isActive) ? '—/20' : `${done}/20`;
+    return `
+      <tr>
+        <td class="col-name">${c.name || ''}</td>
+        <td class="col-icon">
+          <button class="icon-btn icon-btn-edit" data-page-id="datasheet_${c.id}" title="${getText('clients_table_edit')}" aria-label="${getText('clients_table_edit')}">
+            ${pencilSvg}
+          </button>
+        </td>
+        <td class="col-icon">
+          <button class="icon-btn icon-btn-play ${isActive ? "active" : ""}" data-action="activate-client" data-client-id="${c.id}" title="${getText('clients_table_play')}" aria-label="${getText('clients_table_play')}">
+            ${playSvg}
+          </button>
+        </td>
+        <td class="col-done">
+          <div class="done-wrap">
+            <span class="done-display" role="button" tabindex="0" data-client-id="${c.id}" aria-label="${getText('clients_table_done')}">${doneText}</span>
+            <input class="done-edit" type="text" inputmode="numeric" pattern="[0-9]*" maxlength="2" value="${done}" data-client-id="${c.id}" aria-label="${getText('clients_table_done')}" style="display:none">
+          </div>
+        </td>
+        <td class="col-filters">${getFilterChips(c)}</td>
+        <td class="col-eta">${eta}</td>
+        <td class="col-icon">
+          <button class="icon-btn icon-btn-delete" data-action="delete-client" data-client-id="${c.id}" title="${getText('clients_table_delete')}" aria-label="${getText('clients_table_delete')}">
+            ${trashSvg}
+          </button>
+        </td>
+      </tr>
+    `;
+  }).join('');
+
+  if (!clientRows) {
+    clientRows = `<tr><td colspan="7"><small class="muted">${getText('no_data_available')}</small></td></tr>`;
+  }
+
   contentArea.innerHTML = `<article>
       <header>
         <h2>${getText('clients_title')}</h2>
         <p>${getText('clients_instructions')}</p>
       </header>
-      <button class="btn" data-page-id="datasheet_new">${getText('new_client_btn')}</button>
-      <table>
-        <thead><tr><th>${getText('name_header')}</th><th>${getText('action_header')}</th></tr></thead>
+
+      <!-- Élő session státusz sáv (csak aktív tréning esetén látható) -->
+      <div id="live-session-bar" style="display:none; margin-bottom:1rem; padding:0.6rem 1rem;
+           border-radius:6px; background:rgba(224,32,32,0.08); border:1px solid rgba(224,32,32,0.3);
+           align-items:center; justify-content:space-between; flex-wrap:wrap; gap:0.5rem;">
+        <div id="live-session-info" style="font-size:0.9em;"></div>
+        <button class="outline" style="padding:0.2rem 0.7rem; font-size:0.85em;" data-action="refresh-clients">
+          ↺ Frissítés
+        </button>
+      </div>
+
+      ${plusCard}
+
+      <table class="clients-table" role="grid">
+        <thead>
+          <tr>
+            <th>${getText('name_header')}</th>
+            <th class="th-center th-icon" title="${getText('clients_table_edit')}">${thEditSvg}<span class="sr-only">${getText('clients_table_edit')}</span></th>
+            <th class="th-center th-icon" title="${getText('clients_table_play')}">${thPlaySvg}<span class="sr-only">${getText('clients_table_play')}</span></th>
+            <th class="th-center">${getText('clients_table_done')}</th>
+            <th>${getText('clients_table_filters')}</th>
+            <th>${getText('clients_table_eta')}</th>
+            <th class="th-center">${getText('clients_table_delete')}</th>
+          </tr>
+        </thead>
         <tbody>${clientRows}</tbody>
       </table>
+
+      <div class="clients-footer">
+        <button class="outline" data-action="refresh-clients">${getText('clients_refresh')}</button>
+      </div>
     </article>`;
+
+  // Élő session sáv betöltése + 5s autopoll
+  updateLiveSessionBar();
+  startLiveSessionPoll();
 }
+
 
 // SZINKRON – módosítva: státusz lekérés + POST /api/clients
 // SZINKRON – módosítva: státusz lekérés + POST /api/clients + állapot mentése
+
+// --- Élő session státusz sáv (Kliensek oldal tetején) ---
+let _liveSessionPollTimer = null;
+
+function stopLiveSessionPoll() {
+  if (_liveSessionPollTimer) { clearInterval(_liveSessionPollTimer); _liveSessionPollTimer = null; }
+}
+
+function startLiveSessionPoll() {
+  stopLiveSessionPoll();
+  // 5 másodpercenként frissül – csak egy kis /api/status hívás, nem az egész oldal
+  _liveSessionPollTimer = setInterval(() => {
+    if (!document.getElementById('live-session-bar')) { stopLiveSessionPoll(); return; }
+    updateLiveSessionBar();
+  }, 5000);
+}
+
+async function updateLiveSessionBar() {
+  const bar  = document.getElementById('live-session-bar');
+  const info = document.getElementById('live-session-info');
+  if (!bar || !info) return;
+
+  let st = null;
+  try { const _r = await fetch(`/api/status?t=${Date.now()}`, {cache:'no-store'}); st = _r.ok ? await _r.json() : null; } catch(_) { return; }
+  if (!st) return;
+
+  const playing = !!st.playing;
+  const clientName = st.active_client_name || '';
+
+  if (!playing && !clientName) {
+    bar.style.display = 'none';
+    return;
+  }
+
+  bar.style.display = 'flex';
+
+  const DEVICE_FREQS_LABEL = ['1k','1.5k','2k','3k','4k','8k','750'];
+  // status endpoint nem adja vissza a szűrőket, ezért egyszerűen jelzünk
+  const playIcon = playing ? (st.paused ? '⏸' : '▶') : '⏹';
+  const hpIcon   = st.hp_inserted ? '🎧' : '';
+
+  info.innerHTML = `
+    <strong>${playIcon} Aktív tréning:</strong>
+    <span style="margin-left:0.4rem;">${clientName || '–'}</span>
+    ${hpIcon ? `<span style="margin-left:0.6rem;">${hpIcon}</span>` : ''}
+    ${(playing && !st.paused) ? `<span style="margin-left:0.6rem; font-size:0.85em; color:var(--muted);">Lejátszás folyamatban</span>` : ''}
+    <span style="margin-left:0.6rem; font-size:0.8em; color:var(--muted);">(auto-frissítés 5s)</span>`;
+}
+
+
+async function activateClient(clientId) {
+  if (typeof clientId === 'undefined' || clientId === null) return;
+
+  // Mindig a teljes (max 3) kliens listát szinkronizáljuk, de az adott kliens lesz aktív
+  const clientsToSync = mockClients.slice(0, 3);
+  const activeClient = clientsToSync.find(c => String(c.id) === String(clientId));
+  if (!activeClient) {
+    alert('Hiba: a kiválasztott kliens nem található.');
+    return;
+  }
+
+  toggleModal(true);
+  const modalContent = document.getElementById('modal-content');
+  modalContent.innerHTML = `<progress></progress>`;
+
+  // Eszköz státusz lekérése: fejhallgató, akku, kalibráció
+  const status = await fetchDeviceStatus();
+
+  // Toggle activation/deactivation on device (without deleting client data)
+  const isActiveNow = (status.active_client_id && String(status.active_client_id) === String(clientId));
+  try {
+    if (isActiveNow) {
+      await fetch('/api/active', { method: 'DELETE' });
+      try { window.__clientsLastStatus = Object.assign({}, status || {}, { active_client_id: null }); } catch(_) {}
+
+      toggleModal(false);
+      await refreshClientsPage();
+      return;
+    } else {
+      await fetch('/api/active', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ client_id: String(clientId) }),
+      });
+      // optimistic UI: mark as active immediately (real status refresh follows)
+      try { window.__clientsLastStatus = Object.assign({}, status || {}, { active_client_id: String(clientId) }); } catch(_){}
+
+      // refresh status cache so the play icon can turn green immediately
+      await refreshClientsPage();
+    }
+  } catch (e) {
+    // if endpoint not available on older firmware, we fall back to session-start flow below
+    console.warn('Active toggle failed, fallback to session start side-effect', e);
+  }
+
+  let warnings = [];
+  if (!status.hp_connected) warnings.push(getText('modal_warning_bt_disconnected'));
+  if (status.dev_batt !== null && status.dev_batt < 20) warnings.push(getText('modal_warning_device_low_battery'));
+  if (!status.calib_ready) warnings.push(getText('modal_warning_calibration_missing'));
+
+  const hpStatusText = status.hp_connected ? getText('modal_bt_connected') : getText('modal_bt_disconnected');
+  const devBattText = (status.dev_batt !== null) ? `${status.dev_batt}%` : getText('modal_battery_unknown');
+  const calibText   = status.calib_ready ? getText('modal_calibration_ready') : getText('modal_calibration_missing');
+
+  let statusHTML = `
+    <h4>${getText('modal_pre_activation_check_title')}</h4>
+    <p><strong>${activeClient.name}</strong></p>
+    <ul>
+      <li>${status.hp_connected ? '✔' : '❌'} ${getText('modal_bt_status')}: ${hpStatusText}</li>
+      <li>${(status.dev_batt === null || status.dev_batt >= 20) ? '✔' : '⚠'} ${getText('modal_device_battery')}: ${devBattText}</li>
+      <li>${status.calib_ready ? '✔' : '⚠'} ${getText('modal_calibration_status')}: ${calibText}</li>
+    </ul>`;
+
+  if (warnings.length > 0) {
+    statusHTML += `<p><strong>${getText('modal_warning_title')}</strong><br>${warnings.join('<br>')}</p>`;
+  } else {
+    statusHTML += `<p>✔ ${getText('modal_success_message')}</p>`;
+  }
+
+  statusHTML += `
+    <div class="modal-actions">
+      <button id="modal-cancel" class="btn btn-secondary">${getText('modal_button_cancel')}</button>
+      <button id="modal-confirm" class="btn">${warnings.length > 0 ? getText('modal_button_activate_anyway') : getText('modal_button_activate')}</button>
+    </div>`;
+
+  modalContent.innerHTML = statusHTML;
+
+  document.getElementById('modal-cancel').onclick = () => toggleModal(false);
+
+  document.getElementById('modal-confirm').onclick = async () => {
+    // 1) Kliensek elküldése az eszközre (/api/clients)
+    try {
+      await fetch('/api/clients', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(clientsToSync),
+      });
+    } catch (e) {
+      console.warn('POST /api/clients failed', e);
+    }
+
+    // 2) Kalibráció betöltése az eszközről (dB -> %)
+    await loadCalibrationFromDevice();
+
+    // 3) Melyik tréning blokk induljon? (később: napló alapján)
+    const doneBlocks = (() => {
+      const v = localStorage.getItem(`client_done_${clientId}`);
+      const n = v !== null ? parseInt(v, 10) : 0;
+      return Number.isFinite(n) ? Math.max(0, Math.min(20, n)) : 0;
+    })();
+    const blockNo = Math.min(20, doneBlocks + 1);
+
+    // 4) Százalék számítása a tervből (első körben az adott blokk alapján)
+    let percentForBlock = null;
+    try {
+      if (Array.isArray(activeClient.trainings) && activeClient.trainings.length >= blockNo) {
+        const sessionData = activeClient.trainings[blockNo - 1];
+        const vl = Number(sessionData.vl);
+        const vr = Number(sessionData.vr);
+
+        let targetDb;
+        if (activeClient.diagnostics && activeClient.diagnostics.stuttering) {
+          targetDb = Number.isFinite(vr) ? vr : vl;
+        } else {
+          if (Number.isFinite(vl) && Number.isFinite(vr)) targetDb = (vl + vr) / 2.0;
+          else targetDb = Number.isFinite(vl) ? vl : vr;
+        }
+
+        const p = getPercentForDb(targetDb);
+        if (!isNaN(p)) {
+          const pp = Math.round(p);
+          if (pp >= 0 && pp <= 100) percentForBlock = pp;
+        }
+      }
+    } catch (_) {}
+
+    // 5) Session indítás
+    try {
+      const body = { client_id: String(clientId), block: blockNo };
+      if (percentForBlock !== null) body.percent = percentForBlock;
+
+      await fetch('/api/session/start', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(body),
+      });
+
+      isTherapyPlaybackActive = true;
+      isTestPlaybackActive    = false;
+    } catch (e) {
+      console.warn('POST /api/session/start failed', e);
+      isTherapyPlaybackActive = false;
+    }
+// 6) ETA mentése (aktiválás +10 nap)
+    try {
+      const activationDate = new Date();
+      const endDate = new Date(activationDate);
+      endDate.setDate(activationDate.getDate() + 10);
+      localStorage.setItem(`client_eta_${clientId}`, endDate.toISOString());
+    } catch (_) {}
+
+    toggleModal(false);
+    renderPage('clients');
+  };
+}
 async function synchronizeClients() {
   const selectedClientIds = [...document.querySelectorAll('#client-checkbox-list input:checked')]
     .map(cb => cb.value);  // ID-ket stringként kezeljük
@@ -1131,89 +1942,181 @@ function renderLogPage() {
         <h2>${getText('log_title')}</h2>
         <p>${getText('log_instructions')}</p>
       </header>
-      <div class="grid">
+
+      <!-- Szűrők állapota -->
+      <section class="card" id="log-filter-status" style="margin-bottom:1rem;">
+        <header class="card-header" style="padding:0.6rem 1rem;">
+          <h4 style="margin:0;">🎛️ Audio szűrők állapota</h4>
+        </header>
+        <div class="card-body" style="padding:0.75rem 1rem; font-size:0.9em;" id="log-filter-body">
+          <span style="color:var(--muted);">Betöltés…</span>
+        </div>
+      </section>
+
+      <!-- Kliensek tréning haladása -->
+      <section class="card" id="log-clients-section">
+        <header class="card-header" style="padding:0.6rem 1rem;">
+          <h4 style="margin:0;">📋 Kliensek tréning haladása</h4>
+        </header>
+        <div class="card-body" style="padding:0;" id="log-clients-body">
+          <span style="color:var(--muted); padding:1rem; display:block;">Betöltés…</span>
+        </div>
+      </section>
+
+      <div style="display:flex; gap:0.5rem; margin-top:1rem; flex-wrap:wrap;">
         <button class="btn" data-action="refresh-log">${getText('log_refresh_btn')}</button>
-        <button class="btn btn-secondary" data-action="download-log">${getText('log_download_btn')}</button>
-        <button class="btn btn-danger" data-action="clear-log">${getText('log_clear_btn')}</button>
       </div>
-      <div id="log-container" style="margin-top: 1rem;"></div>
     </article>`;
   fetchAndDisplayLog();
 }
 
-// NAPLÓ – módosítva: GET/DELETE /api/log
+// NAPLÓ – tréning státusz és audio szűrő állapot megjelenítése
 async function fetchAndDisplayLog() {
-  const logContainer = document.getElementById('log-container');
-  if (!logContainer) return;
-  let csvData = '';
+  const filterBody   = document.getElementById('log-filter-body');
+  const clientsBody  = document.getElementById('log-clients-body');
+  if (!filterBody || !clientsBody) return;
+
+  let data = null;
   try {
-    const r = await fetch('/api/log', { cache: 'no-store' });
-    csvData = await r.text();
+    const _r = await fetch(`/api/logs/all?t=${Date.now()}`, {cache:'no-store'});
+    data = _r.ok ? await _r.json() : null;
+    if (!data) throw new Error('HTTP error');
   } catch(e) {
-    console.warn('GET /api/log failed, fallback mock', e);
-    csvData = mockLogData;
-  }
-  if (!csvData || csvData.trim() === '') {
-    logContainer.innerHTML = `<p>A napló üres.</p>`;
+    filterBody.innerHTML  = `<span style="color:red;">API hiba: ${e.message}</span>`;
+    clientsBody.innerHTML = `<span style="color:red;">Nem sikerült betölteni az adatokat.</span>`;
     return;
   }
-  const lines = csvData.trim().split('\n');
-  const tableRows = lines.map(line => {
-    const parts = line.split(';');
-    const [timestamp, event, p1, p2, p3, p4] = parts;
-    let details = '';
-    switch(event) {
-      case 'SESSION_START':
-        details = `Kliens: ${p1}, Alk.: ${p2}, M5 Akku: ${p3}%, Fejhallgató Akku: ${p4}%`;
-        break;
-      case 'SESSION_END':
-        details = `Állapot: ${p1}`;
-        break;
-      case 'BT_CONNECTED':
-      case 'BT_DISCONNECTED':
-        details = `Eszköz: ${p1}`;
-        break;
-      default:
-        details = [p1, p2, p3, p4].filter(Boolean).join(', ');
-    }
-    return `<tr><td>${timestamp}</td><td>${event}</td><td>${details}</td></tr>`;
+
+  // --- Szűrők panel ---
+  const audio = data.audio || {};
+  const DEVICE_FREQS = [1000, 1500, 2000, 3000, 4000, 8000, 750];
+  const notchF = audio.notch_filters || new Array(7).fill(false);
+  const activeNotch = DEVICE_FREQS.filter((hz, i) => notchF[i]);
+  const berardOn = audio.alt_filter_enabled !== false;
+
+  filterBody.innerHTML = `
+    <div style="display:flex; flex-wrap:wrap; gap:1rem; align-items:flex-start;">
+      <div>
+        <strong>Berard LP/HP:</strong>
+        <span style="margin-left:0.4rem; padding:0.15rem 0.5rem; border-radius:4px; font-size:0.85em;
+          background:${berardOn ? 'var(--primary,#e02020)' : '#888'}; color:#fff;">
+          ${berardOn ? 'BE' : 'KI'}
+        </span>
+      </div>
+      <div>
+        <strong>Notch szűrők:</strong>
+        ${activeNotch.length === 0
+          ? `<span style="margin-left:0.4rem; color:var(--muted);">nincs aktív</span>`
+          : activeNotch.map(hz =>
+              `<span style="margin-left:0.3rem; padding:0.15rem 0.5rem; border-radius:4px;
+                font-size:0.85em; background:#1a6fdb; color:#fff;">
+                ${hz < 1000 ? hz : (hz===1500?'1.5k':Math.round(hz/1000)+'k')} Hz
+               </span>`).join('')
+        }
+      </div>
+      <div>
+        <strong>Lejátszás:</strong>
+        <span style="margin-left:0.4rem;">
+          ${audio.playing
+            ? (audio.paused ? '⏸ Szünet' : `▶ Fut | L:${audio.vol_l}%  R:${audio.vol_r}%`)
+            : '⏹ Nincs'}
+        </span>
+      </div>
+    </div>`;
+
+  // --- Kliensek tábla ---
+  if (!data.clients || data.clients.length === 0) {
+    clientsBody.innerHTML = `<p style="padding:1rem; color:var(--muted);">Nincs kliens az eszközön.</p>`;
+    return;
+  }
+
+  function epochToDate(epoch) {
+    if (!epoch) return '–';
+    const d = new Date(epoch * 1000);
+    return d.toLocaleDateString('hu-HU', {year:'numeric',month:'2-digit',day:'2-digit'});
+  }
+  function epochToDateTime(epoch) {
+    if (!epoch) return '–';
+    const d = new Date(epoch * 1000);
+    return d.toLocaleString('hu-HU', {
+      year:'numeric', month:'2-digit', day:'2-digit',
+      hour:'2-digit', minute:'2-digit'
+    });
+  }
+  function nextBlockLabel(log) {
+    const done = log.last_completed_block || 0;
+    if (done >= 20) return `<span style="color:green; font-weight:600;">✓ Befejezett</span>`;
+    return `${done+1} / 20`;
+  }
+  function volOffsetLabel(log) {
+    const v = log.volume_offset_db_x10 || 0;
+    if (v === 0) return '±0 dB';
+    return `${v > 0 ? '+' : ''}${(v/10).toFixed(1)} dB`;
+  }
+
+  const rows = data.clients.map(c => {
+    const log = c.log || {};
+    const isActive = c.active;
+    return `<tr style="${isActive ? 'background:rgba(224,32,32,0.07); font-weight:600;' : ''}">
+      <td>${isActive ? '▶ ' : ''}${c.name}</td>
+      <td style="text-align:center;">${epochToDate(log.activated_epoch)}</td>
+      <td style="text-align:center; ${(log.last_completed_block>=20)?'color:green;':''}">
+        ${log.last_completed_block || 0} / 20
+      </td>
+      <td style="text-align:center;">${nextBlockLabel(log)}</td>
+      <td style="text-align:center;">${log.blocks_on_last_day || 0}</td>
+      <td style="text-align:center;">${volOffsetLabel(log)}</td>
+      <td style="text-align:center; font-size:0.85em; color:var(--muted);">${epochToDateTime(log.last_block_timestamp)}</td>
+    </tr>`;
   }).join('');
-  logContainer.innerHTML = `
-    <table role="grid">
-      <thead>
-        <tr>
-          <th>${getText('log_table_header_time')}</th>
-          <th>${getText('log_table_header_event')}</th>
-          <th>${getText('log_table_header_details')}</th>
-        </tr>
-      </thead>
-      <tbody>${tableRows}</tbody>
-    </table>`;
+
+  clientsBody.innerHTML = `
+    <div style="overflow-x:auto;">
+      <table role="grid" style="margin:0; font-size:0.9em;">
+        <thead>
+          <tr>
+            <th>Kliens</th>
+            <th style="text-align:center;">Aktiválva</th>
+            <th style="text-align:center;">Befejezett</th>
+            <th style="text-align:center;">Következő</th>
+            <th style="text-align:center;">Ma elvégzett</th>
+            <th style="text-align:center;">Hangerő offset</th>
+            <th style="text-align:center;">Utolsó blokk</th>
+          </tr>
+        </thead>
+        <tbody>${rows}</tbody>
+      </table>
+    </div>`;
 }
 
 async function downloadLog() {
+  // A letöltés most a /api/logs/all JSON-t menti CSV-ként
   try {
-    const r = await fetch('/api/log', { cache: 'no-store' });
-    const csv = await r.text();
-    const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
-    const link = document.createElement("a");
-    const url = URL.createObjectURL(blob);
-    link.href = url;
-    link.download = "ait-go-log.csv";
+    const _r = await fetch('/api/logs/all', {cache:'no-store'}); const data = _r.ok ? await _r.json() : null;
+    if (!data || !data.clients) { alert('Nem sikerült betölteni'); return; }
+    const lines = ['Kliens;Aktiválva;Befejezett blokk;Hangerő offset;Utolsó blokk ideje'];
+    for (const c of data.clients) {
+      const log = c.log || {};
+      const act = log.activated_epoch ? new Date(log.activated_epoch*1000).toLocaleDateString('hu-HU') : '';
+      const last = log.last_block_timestamp ? new Date(log.last_block_timestamp*1000).toLocaleString('hu-HU') : '';
+      const voff = ((log.volume_offset_db_x10 || 0) / 10).toFixed(1);
+      lines.push(`${c.name};${act};${log.last_completed_block||0};${voff} dB;${last}`);
+    }
+    const blob = new Blob([lines.join('\n')], { type: 'text/csv;charset=utf-8;' });
+    const link = document.createElement('a');
+    link.href = URL.createObjectURL(blob);
+    link.download = 'ait-go-training-log.csv';
     document.body.appendChild(link);
     link.click();
     document.body.removeChild(link);
   } catch(e) {
-    alert('Letöltési hiba');
+    alert('Letöltési hiba: ' + e.message);
   }
 }
 
 async function clearLog() {
-  if (!confirm(getText('log_clear_confirm'))) return;
-  try { await fetch('/api/log', { method: 'DELETE' }); }
-  catch(e) { console.warn('DELETE /api/log failed', e); }
-  showNotification('log_cleared_notification');
-  fetchAndDisplayLog();
+  // Ez a funkció most nem releváns (tréning logot nem törlünk összesen)
+  alert('A tréning haladás törlése a Kliensek oldalon, a kliens szerkesztésén belül lehetséges.');
 }
 
 
@@ -1230,14 +2133,23 @@ function setOutputVolume(percent) {
   if (percent < 0) percent = 0;
   if (percent > 100) percent = 100;
 
-  // Biztosan létező végpont: /api/output
-  // A firmware-ben ez audio_set_volume_percent()-et hív.
+  // ✅ FONTOS: ne nyúljon bele futó tréningbe / ne küldjön page-loadkor
+  if (!g_allowLiveOutputVolume) {
+    console.log('[CALIB] setOutputVolume blocked (page init / no active test/calib):', percent);
+    return;
+  }
+
   fetch('/api/output', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ percent })
+    body: JSON.stringify({ percent, allow_during_playback: true })
   }).catch(e => console.warn('POST /api/output failed', e));
 }
+
+// A kalibrációs oldal csúszkája alapból NE nyúljon bele a futó terápiás lejátszásba.
+// Csak akkor engedjük a "live" kimeneti hangerő állítást, ha ténylegesen teszt
+// lejátszás / kalibráció fut.
+let g_allowLiveOutputVolume = false;
 
 
 
@@ -1275,151 +2187,310 @@ function getPercentForDb(targetDb) {
 
 // Teszt fehérzaj indítása a kalibrációs fehérzaj fájllal
 // Teszt fehérzaj indítása a kalibrációs fehérzaj fájllal
+// Régi függvények megtartva kompatibilitáshoz – az új setupCalibrationTestControls() kezeli ezeket
 function startTestWhiteNoise() {
-  const slider = document.getElementById('test-volume');
-  let dB = slider ? parseInt(slider.value, 10) : 55;
-  if (isNaN(dB)) dB = 55;
-
-  const percent = getPercentForDb(dB);
-  setOutputVolume(percent);
-
-  // Tréning biztosan ne legyen aktív ilyenkor
-  isTherapyPlaybackActive = false;
-  isTestPlaybackActive    = true;
-
-  fetch('/api/play?path=/pinknoise/band_limited_pink_noise_125_8000Hz_5min_matched.wav')
-    .catch(e => console.warn('GET /api/play (white noise) failed', e));
+  // Az új rendszerben a 'toggle-pink-noise' action kezeli
+  const btn = document.getElementById('btn-pink-noise');
+  if (btn) btn.click();
 }
 
-// Teszt zene – az első zene a /musics könyvtárból
 function startTestMusic() {
-  const slider = document.getElementById('test-volume');
-  let dB = slider ? parseInt(slider.value, 10) : 55;
-  if (isNaN(dB)) dB = 55;
-
-  const percent = getPercentForDb(dB);
-  setOutputVolume(percent);
-
-  // Tréning biztosan ne legyen aktív ilyenkor
-  isTherapyPlaybackActive = false;
-  isTestPlaybackActive    = true;
-
-  // ha a firmware úgy van megírva, hogy path nélkül az első zenét játssza:
-  fetch('/api/play')
-    .catch(e => console.warn('GET /api/play (music) failed', e));
+  // Az új rendszerben a 'music-play-toggle' action kezeli
+  const btn = document.getElementById('btn-music-play');
+  if (btn && g_testMode !== 'music') btn.click();
 }
 
-// Lejátszás leállítása (fehérzaj + zene)
+// Lejátszás leállítása (fehérzaj + teszt zene) – CSAK ha nem tréning fut!
 function stopTestPlayback() {
+  if (isTherapyPlaybackActive) {
+    isTestPlaybackActive = false;
+    g_allowLiveOutputVolume = false;
+    return;
+  }
   isTestPlaybackActive = false;
+  g_allowLiveOutputVolume = false;
+  if (typeof g_testMode !== 'undefined') g_testMode = null;
 
-  fetch('/api/stop')
-    .catch(e => console.warn('GET /api/stop failed', e));
+  fetch('/api/calibration/stop', { method: 'POST' })
+    .catch(e => console.warn('POST /api/calibration/stop failed', e));
 }
 
 
+
+// Fejhallgató meta adatok – eszközre mentve (/api/calibration/meta)
+// localStorage csak gyorsítótárként – az eszköz az elsődleges forrás
+const HP_INFO_STORAGE_KEY = 'aitgo_hp_info';
+
+function loadHpInfoCached() {
+  try {
+    const raw = localStorage.getItem(HP_INFO_STORAGE_KEY);
+    return raw ? JSON.parse(raw) : { type: '', serial: '', notes: '' };
+  } catch (_) { return { type: '', serial: '', notes: '' }; }
+}
+
+function loadHpInfo() {
+  // Szinkron visszatér a cache-ből; async betöltés a loadCalibrationFromDevice()-ben
+  return loadHpInfoCached();
+}
+
+async function saveHpInfo() {
+  try {
+    const type   = (document.getElementById('hp-type')   || {}).value || '';
+    const serial = (document.getElementById('hp-serial') || {}).value || '';
+    const notes  = (document.getElementById('hp-notes')  || {}).value || '';
+    const meta = { type, serial, notes };
+    // 1) lokális cache azonnal
+    localStorage.setItem(HP_INFO_STORAGE_KEY, JSON.stringify(meta));
+    // 2) eszközre aszinkron (nem blokkoló)
+    fetch('/api/calibration/meta', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(meta)
+    }).catch(e => console.warn('[HP META] save failed', e));
+  } catch (_) {}
+}
 
 // Kalibrációs oldal fő render
 function renderCalibrationPage() {
   const contentArea = document.getElementById('content-area');
-  const t = getText;  // ugyanazt használjuk, mint mindenhol máshol
+  const t = getText;
+  const hp = loadHpInfo();
+  const therapyActive = isTherapyPlaybackActive;
 
   contentArea.innerHTML = `
     <div class="page calibration-page">
+
+      ${therapyActive ? `
+      <div style="background:#fde8e8; border:1px solid #e53e3e; border-radius:6px;
+                  padding:0.75rem 1rem; margin-bottom:1rem; display:flex;
+                  align-items:center; gap:0.6rem; font-weight:600; color:#c53030;">
+        ${t('calib_training_active_warning')}
+      </div>` : ''}
+
       <header class="page-header">
         <h2>${t('calib_title')}</h2>
         <p>${t('calib_instructions')}</p>
       </header>
 
-      <!-- 1. Kártya: tényleges kalibráció (20–90% lépések) -->
+      <!-- Fejhallgató adatok kártya -->
+      <section class="card" style="margin-bottom:1rem;">
+        <header class="card-header">
+          <h3>${t('calib_hp_section_title')}</h3>
+        </header>
+        <div class="card-body">
+          <div style="display:grid; grid-template-columns:1fr 1fr 1fr; gap:0.75rem;">
+            <label style="display:flex; flex-direction:column; gap:0.25rem;">
+              <span style="font-size:0.85em; font-weight:600;">${t('calib_hp_type_label')}</span>
+              <input type="text" id="hp-type" value="${hp.type}"
+                     placeholder="${t('calib_hp_type_placeholder')}"
+                     style="width:100%;" oninput="saveHpInfo()">
+            </label>
+            <label style="display:flex; flex-direction:column; gap:0.25rem;">
+              <span style="font-size:0.85em; font-weight:600;">${t('calib_hp_serial_label')}</span>
+              <input type="text" id="hp-serial" value="${hp.serial}"
+                     placeholder="${t('calib_hp_serial_placeholder')}"
+                     style="width:100%;" oninput="saveHpInfo()">
+            </label>
+            <label style="display:flex; flex-direction:column; gap:0.25rem;">
+              <span style="font-size:0.85em; font-weight:600;">${t('calib_hp_notes_label')}</span>
+              <input type="text" id="hp-notes" value="${hp.notes}"
+                     placeholder="${t('calib_hp_notes_placeholder')}"
+                     style="width:100%;" oninput="saveHpInfo()">
+            </label>
+          </div>
+        </div>
+      </section>
+
+      <!-- Kalibráció kártya -->
       <section class="card">
         <header class="card-header">
           <h3>${t('calib_step_title')}</h3>
-          <p>${t('calib_volume_level')}</p>
-        </header>
-        <div class="card-body">
-          <p class="helper-text">
-            ${t('calibration_subtitle')}
-          </p>
-
-          <!-- KALIBRÁCIÓ INDÍTÁSA gomb -->
-          <div class="calib-controls"
-               style="margin-bottom:1rem; display:flex; flex-wrap:wrap; gap:0.5rem;">
-            <button class="btn" data-action="start-calibration">
-              ${t('calib_start_btn')}
-            </button>
-          </div>
-
-          <!-- Ide rajzoljuk az aktuális lépést + táblázatot/grafikont -->
-          <div id="calib-workspace" class="calib-workspace">
-            <!-- renderCalibWorkspace() tölti ki -->
-          </div>
-        </div>
-      </section>
-
-      <!-- 2. Kártya: dBFS teszt hangerő + tesztlejátszás -->
-      <section class="card">
-        <header class="card-header">
-          <h3>${t('calibration_test_section_title')}</h3>
           <p>${t('calibration_subtitle')}</p>
         </header>
         <div class="card-body">
-          <div class="form-row">
-            <label for="test-volume">${t('calibration_target_volume_label')}</label>
-            <div class="slider-row">
-              <input
-                type="range"
-                id="test-volume"
-                min="40"
-                max="85"
-                value="55">
-
-              <input
-                type="number"
-                id="test-volume-number"
-                min="40"
-                max="85"
-                value="55"
-                style="width:5rem; margin-left:0.5rem;">
-
-              <span class="unit">dB</span>
-            </div>
-
-            <p class="helper-text" style="margin-top:0.5rem;">
-              ${t('calibration_slider_hint')}
-            </p>
-          </div>
-
-          <div class="button-row"
-               style="display:flex; flex-wrap:wrap; gap:0.5rem; margin-top:0.5rem;">
-            <button class="btn" data-action="test-white-noise">
-              ${t('calibration_test_white_noise_btn')}
-            </button>
-            <button class="btn" data-action="test-music">
-              ${t('calibration_test_music_btn')}
-            </button>
-            <button class="btn secondary" data-action="test-stop">
-              ${t('calibration_test_stop_btn')}
+          <div class="calib-controls"
+               style="margin-bottom:1rem; display:flex; flex-wrap:wrap; gap:0.5rem; align-items:center;">
+            <button class="btn" data-action="start-calibration" ${therapyActive ? 'disabled' : ''}>
+              ${t('calib_start_btn')}
             </button>
           </div>
+          <div id="calib-workspace" class="calib-workspace"></div>
         </div>
       </section>
 
-      <div id="calib_success_notification"
-           class="toast hidden">
+      <!-- Teszt lejátszás kártya -->
+      <section class="card">
+        <header class="card-header">
+          <h3>${t('calibration_test_section_title')}</h3>
+          <p>Kalibrációs görbe alapú hangerő-ellenőrzés és tesztlejátszás</p>
+        </header>
+        <div class="card-body">
+
+          <!-- Hangerő csúszka: 1-40 skála, alatta dB -->
+          <div class="form-row" style="margin-bottom:1rem;">
+            <label style="font-weight:600;">${t('test_volume_scale_label')}</label>
+            <div style="display:flex; align-items:center; gap:0.75rem; margin-top:0.4rem;">
+              <input type="range" id="test-volume" min="1" max="40" value="10"
+                     style="flex:1;">
+              <div style="text-align:center; min-width:5rem;">
+                <div style="font-size:1.5rem; font-weight:700; line-height:1;" id="test-vol-display-40">10</div>
+                <div style="font-size:0.8rem; color:var(--text-muted);" id="test-vol-display-db">55 dB</div>
+              </div>
+            </div>
+            <p class="helper-text" style="margin-top:0.3rem;">
+              Max: 40 (85 dB) · Az eszköz soha nem lépi túl a 85 dB-es biztonsági korlátot.
+            </p>
+          </div>
+
+          <!-- Berard szűrő + Notch -->
+          <div class="form-row" style="margin-bottom:0.75rem; padding:0.6rem; background:var(--bg-card-alt,#f8f9fa); border-radius:6px; border:1px solid var(--border);">
+            <label style="display:flex; align-items:center; gap:0.5rem; cursor:pointer; margin-bottom:0.4rem;">
+              <input type="checkbox" id="alt-filters-enabled" checked>
+              <span style="font-weight:600;">${t('alt_filters_enabled_label')}</span>
+            </label>
+            <p class="helper-text" style="margin-top:0.15rem; margin-bottom:0.6rem;">${t('alt_filters_enabled_hint')}</p>
+            <label style="font-weight:600; display:block; margin-bottom:0.35rem;">${t('notch_filter_label')}</label>
+            <div id="notch-filter-grid" style="display:flex; flex-wrap:wrap; gap:0.4rem; margin-bottom:0.3rem;">
+              ${[750,1000,1500,2000,3000,4000,8000].map(hz =>
+                `<label style="display:flex;align-items:center;gap:0.3rem;padding:0.25rem 0.5rem;border:1px solid var(--border);border-radius:4px;cursor:pointer;font-size:0.88em;">
+                  <input type="checkbox" class="notch-cb" data-hz="${hz}">
+                  <span>${hz<1000?hz:(hz===1500?'1.5k':Math.round(hz/1000)+'k')} Hz</span>
+                </label>`).join('')}
+            </div>
+            <p class="helper-text">${t('notch_filter_hint')}</p>
+          </div>
+
+          <!-- Lejátszás vezérlők -->
+          <div style="display:grid; grid-template-columns:1fr 1fr; gap:0.6rem; margin-bottom:0.6rem;">
+
+            <!-- Bal oszlop: zajforrások + sweep -->
+            <div style="display:flex; flex-direction:column; gap:0.4rem;">
+              <button class="btn" id="btn-pink-noise" data-action="toggle-pink-noise"
+                      style="justify-content:center;">
+                🎵 ${t('test_pink_noise_btn')}
+              </button>
+              <button class="btn" id="btn-sweep" data-action="toggle-sweep"
+                      style="justify-content:center;">
+                📈 ${t('test_sweep_btn')}
+              </button>
+              <button class="btn" id="btn-channel-check" data-action="start-channel-check"
+                      style="justify-content:center;">
+                🎧 ${t('test_channel_check_btn')}
+              </button>
+            </div>
+
+            <!-- Jobb oszlop: zenelejátszó -->
+            <div style="border:1px solid var(--border); border-radius:8px; padding:0.6rem; display:flex; flex-direction:column; gap:0.4rem;">
+              <div id="test-music-title" style="font-size:0.82em; color:var(--text-muted); min-height:1.2em; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; text-align:center;">
+                —
+              </div>
+              <div style="display:flex; align-items:center; justify-content:center; gap:0.3rem;">
+                <button class="btn secondary" data-action="music-prev" style="padding:0.3rem 0.6rem; min-width:2.2rem;">⏮</button>
+                <button class="btn" id="btn-music-play" data-action="music-play-toggle" style="padding:0.3rem 0.8rem; min-width:3rem;">▶</button>
+                <button class="btn secondary" data-action="music-next" style="padding:0.3rem 0.6rem; min-width:2.2rem;">⏭</button>
+              </div>
+              <div style="font-size:0.78em; color:var(--text-muted); text-align:center;" id="test-music-index">—</div>
+            </div>
+          </div>
+
+          <!-- Leállítás -->
+          <button class="btn secondary" data-action="test-stop" style="width:100%;">
+            ⏹ ${t('test_stop_btn')}
+          </button>
+
+          <!-- Csatorna ellenőrzés státusz -->
+          <div id="channel-check-status" style="display:none; margin-top:0.6rem;
+               background:#e8f4fd; border:1px solid #90cdf4; border-radius:6px;
+               padding:0.5rem 0.75rem; font-size:0.9em; text-align:center;">
+          </div>
+
+        </div>
+      </section>
+
+      <div id="calib_success_notification" class="toast hidden">
         <span>${t('calib_success_notification')}</span>
       </div>
     </div>
   `;
 
-  // kalibrációs lépések kirajzolása (ha van már betöltött görbe, azt mutatja)
+  if (!isTestPlaybackActive) {
+    currentCalibStepIndex = CALIB_STEPS.length;
+  }
   renderCalibWorkspace();
-
-  // teszt csúszka és számmező összekötése
   setupCalibrationTestControls();
+  // Sorba állított API hívások - ne terheljük egyszerre a szervert
+  (async () => {
+    await new Promise(r => setTimeout(r, 100));
+    await setupAltFiltersToggle();
+    await new Promise(r => setTimeout(r, 80));
+    await setupNotchFiltersToggle();
+    await new Promise(r => setTimeout(r, 80));
+    await loadCalibrationFromDevice();
+  })();
+}
 
-  // mentett kalibrációs görbe betöltése az eszközről
-  loadCalibrationFromDevice();
+function setupAltFiltersToggle() {
+  const cb = document.getElementById('alt-filters-enabled');
+  if (!cb) return;
+
+  // betöltés
+  fetch('/api/audiofilters')
+    .then(r => r.json())
+    .then(j => {
+      if (typeof j.alt_filters_enabled === 'boolean') cb.checked = j.alt_filters_enabled;
+    })
+    .catch(e => console.warn('GET /api/audiofilters failed', e));
+
+  cb.addEventListener('change', () => {
+    fetch('/api/audiofilters', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ alt_filters_enabled: cb.checked })
+    }).catch(e => console.warn('POST /api/audiofilters failed', e));
+  });
+}
+
+// Notch szűrő valós idejű vezérlés (kalibrációs oldal)
+function setupNotchFiltersToggle() {
+  const cbs = document.querySelectorAll('#notch-filter-grid .notch-cb');
+  if (!cbs.length) return;
+
+  // Firmware sorrend: 0:1000, 1:1500, 2:2000, 3:3000, 4:4000, 5:8000, 6:750
+  const DEVICE_FREQS = [1000, 1500, 2000, 3000, 4000, 8000, 750];
+
+  function getFiltersArray() {
+    const f = new Array(7).fill(false);
+    cbs.forEach(cb => {
+      const hz = parseInt(cb.dataset.hz, 10);
+      const idx = DEVICE_FREQS.indexOf(hz);
+      if (idx >= 0) f[idx] = cb.checked;
+    });
+    return f;
+  }
+
+  function sendNotch() {
+    fetch('/api/notch', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ filters: getFiltersArray() })
+    }).catch(e => console.warn('POST /api/notch failed', e));
+  }
+
+  // Betöltés az eszközről
+  fetch('/api/notch')
+    .then(r => r.json())
+    .then(j => {
+      if (j.filters && j.filters.length === 7) {
+        cbs.forEach(cb => {
+          const hz = parseInt(cb.dataset.hz, 10);
+          const idx = DEVICE_FREQS.indexOf(hz);
+          if (idx >= 0) cb.checked = !!j.filters[idx];
+        });
+      }
+    })
+    .catch(e => console.warn('GET /api/notch failed', e));
+
+  cbs.forEach(cb => cb.addEventListener('change', sendNotch));
 }
 
 
@@ -1430,10 +2501,24 @@ function startCalibration() {
   calibrationData = [];
 
   const firstPercent = CALIB_STEPS[0];
+  g_allowLiveOutputVolume = true;
   setOutputVolume(firstPercent);
 
-  fetch('/api/play?path=/pinknoise/band_limited_pink_noise_125_8000Hz_5min_matched.wav')
-    .catch(e => console.warn('GET /api/play (white noise, calib) failed', e));
+  // POST /api/calibration/start: a backend megkeresi az SD-n lévő zajfájlt automatikusan
+  fetch('/api/calibration/start', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: '{}'
+  }).then(r => r.json())
+    .then(j => {
+      if (!j.ok) {
+        console.warn('[CALIB] Noise file not found:', j);
+        alert('Hiba: zajfájl nem található az SD kártyán!\n\nEllenőrizze a /pinknoise/ vagy /whitenoise/ könyvtárat.');
+      } else {
+        console.log('[CALIB] Noise playing:', j.file);
+      }
+    })
+    .catch(e => console.warn('[CALIB] /api/calibration/start failed', e));
 
   renderCalibWorkspace();
 }
@@ -1476,21 +2561,32 @@ function recordCalibStep() {
 // Kalibrációs adatok mentése a firmware felé
 async function saveCalibration() {
   try {
-    const response = await fetch('/api/calibration', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(calibrationData)
-    });
+    // Kalibrációs görbe + fejhallgató meta mentése párhuzamosan
+    const type   = (document.getElementById('hp-type')   || {}).value || '';
+    const serial = (document.getElementById('hp-serial') || {}).value || '';
+    const notes  = (document.getElementById('hp-notes')  || {}).value || '';
+    const meta   = { type, serial, notes };
 
-    if (!response.ok) {
-      throw new Error('HTTP ' + response.status);
-    }
+    const [calibResp, metaResp] = await Promise.all([
+      fetch('/api/calibration', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(calibrationData)
+      }),
+      fetch('/api/calibration/meta', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(meta)
+      })
+    ]);
+
+    if (!calibResp.ok) throw new Error('HTTP ' + calibResp.status);
+
+    // Cache frissítése
+    try { localStorage.setItem(HP_INFO_STORAGE_KEY, JSON.stringify(meta)); } catch(_) {}
 
     showNotification('calib_success_notification');
-
-    // Friss oldal + mentett görbe visszatöltése
     renderCalibrationPage();
-    // (renderCalibrationPage hívja a loadCalibrationFromDevice()-et is)
   } catch (e) {
     console.error('Hiba a kalibráció mentésekor:', e);
     alert('Hiba a kalibráció mentésekor.');
@@ -1499,22 +2595,48 @@ async function saveCalibration() {
 
 // Elmentett kalibrációs görbe betöltése az eszközről
 async function loadCalibrationFromDevice() {
+  // Párhuzamosan töltjük a kalibrációs görbét és a fejhallgató meta adatokat
+  const [calibRes, metaRes] = await Promise.allSettled([
+    fetch('/api/calibration'),
+    fetch('/api/calibration/meta')
+  ]);
+
+  // --- Fejhallgató meta betöltése ---
+  if (metaRes.status === 'fulfilled' && metaRes.value.ok) {
+    try {
+      const meta = await metaRes.value.json();
+      if (meta && typeof meta === 'object') {
+        // Cache frissítése
+        localStorage.setItem(HP_INFO_STORAGE_KEY, JSON.stringify({
+          type:   meta.type   || '',
+          serial: meta.serial || '',
+          notes:  meta.notes  || ''
+        }));
+        // Ha a mezők épp láthatók, frissítjük őket
+        const elType   = document.getElementById('hp-type');
+        const elSerial = document.getElementById('hp-serial');
+        const elNotes  = document.getElementById('hp-notes');
+        if (elType   && !elType.value)   elType.value   = meta.type   || '';
+        if (elSerial && !elSerial.value) elSerial.value = meta.serial || '';
+        if (elNotes  && !elNotes.value)  elNotes.value  = meta.notes  || '';
+      }
+    } catch (_) {}
+  }
+
+  // --- Kalibrációs görbe betöltése ---
   try {
-    const res = await fetch('/api/calibration');
-    if (!res.ok) {
-      console.warn('GET /api/calibration failed', res.status);
+    if (calibRes.status !== 'fulfilled' || !calibRes.value.ok) {
+      console.warn('GET /api/calibration failed');
       return;
     }
 
-    const data = await res.json();
+    const data = await calibRes.value.json();
 
-    // Ha nincs mentett kalibráció, nincs teendő
     if (!Array.isArray(data) || data.length === 0) {
       console.log('[CALIB] Nincs mentett kalibráció a készüléken.');
       return;
     }
 
-    // Biztonság kedvéért átmapeljük és rendezzük
     calibrationData = data
       .map(p => ({
         percent: Number(p.percent),
@@ -1523,7 +2645,6 @@ async function loadCalibrationFromDevice() {
       .filter(p => !isNaN(p.percent) && !isNaN(p.db))
       .sort((a, b) => a.percent - b.percent);
 
-    // Jelezzük, hogy kész kalibráció áll rendelkezésre
     if (typeof CALIB_STEPS !== 'undefined') {
       currentCalibStepIndex = CALIB_STEPS.length;
     }
@@ -1559,8 +2680,8 @@ function renderCalibWorkspace() {
   if (currentCalibStepIndex < CALIB_STEPS.length) {
     const currentPercent = CALIB_STEPS[currentCalibStepIndex];
 
-    // aktuális lépés hangerő beállítása
-    setOutputVolume(currentPercent);
+    // aktuális lépés hangerő beállítása – csak aktív kalibráció/teszt alatt
+    if (g_allowLiveOutputVolume) setOutputVolume(currentPercent);
 
     workspace.innerHTML = `
       <div class="grid">
@@ -1581,55 +2702,82 @@ function renderCalibWorkspace() {
     const input = document.getElementById('db-input');
     if (input) input.focus();
   } else {
-    // Befejezett kalibráció: eredmény táblázat + grafikon + mentés / újraindítás gombok
+    // Befejezett kalibráció: táblázat bal (30%) | grafikon jobb (70%) + gombok alul
+    const hp = loadHpInfo();
+    const hpBadge = hp.type
+      ? `<span style="font-size:0.82em; color:var(--pico-muted-color,#666); margin-left:0.5rem;">
+           🎧 ${hp.type}${hp.serial ? ' · ' + hp.serial : ''}
+         </span>`
+      : '';
+
     let resultRows = calibrationData
       .map(p => `
         <tr>
-          <td>${p.percent} %</td>
-          <td>${p.db.toFixed ? p.db.toFixed(1) : p.db} dB</td>
+          <td style="text-align:center;">${p.percent}&thinsp;%</td>
+          <td style="text-align:center; font-weight:600;">${p.db.toFixed ? p.db.toFixed(1) : p.db}&thinsp;dB</td>
         </tr>
       `)
       .join('');
 
-    const resultTableHTML = `
-      <table class="calib-results">
-        <thead>
-          <tr>
-            <th>${getText('calib_table_header_percent')}</th>
-            <th>${getText('calib_table_header_db')}</th>
-          </tr>
-        </thead>
-        <tbody>
-          ${resultRows}
-        </tbody>
-      </table>
-    `;
-
     workspace.innerHTML = `
-      <article class="calib-finished">
-        <header>
-          <h3>${getText('calib_complete_title')}</h3>
-          <p>${getText('calib_complete_text')}</p>
-        </header>
+      <div style="margin-bottom:0.5rem; display:flex; align-items:baseline; gap:0.4rem;">
+        <h3 style="margin:0;">${getText('calib_complete_title')}</h3>
+        ${hpBadge}
+      </div>
+      <p style="margin-top:0; margin-bottom:0.75rem; font-size:0.9em; color:var(--pico-muted-color,#555);">
+        ${getText('calib_complete_text')}
+      </p>
 
-        ${resultTableHTML}
+      <!-- Táblázat + grafikon egymás mellett -->
+      <div style="display:grid; grid-template-columns:minmax(160px,30%) 1fr; gap:1rem; align-items:start;">
 
-        <canvas id="calib-graph"
-                width="400"
-                height="260"
-                style="max-width:100%; margin-top:1rem;"></canvas>
-
-        <div class="calib-actions" style="margin-top:1rem; display:flex; gap:0.5rem; flex-wrap:wrap;">
-          <button class="btn primary" data-action="save-calibration">
-            ${getText('calib_finish_btn')}
-          </button>
-          <button class="btn secondary" data-action="start-calibration">
-            ${getText('calib_start_btn')}
-          </button>
+        <!-- Bal: kompakt táblázat -->
+        <div>
+          <table class="calib-results" style="width:100%; font-size:0.88em; border-collapse:collapse;">
+            <thead>
+              <tr style="background:var(--table-head-bg,#f0f4f8);">
+                <th style="padding:0.3rem 0.5rem; text-align:center; white-space:nowrap;">
+                  ${getText('calib_table_header_percent')}
+                </th>
+                <th style="padding:0.3rem 0.5rem; text-align:center; white-space:nowrap;">
+                  ${getText('calib_table_header_db')}
+                </th>
+              </tr>
+            </thead>
+            <tbody>${resultRows}</tbody>
+          </table>
         </div>
-      </article>
+
+        <!-- Jobb: grafikon -->
+        <div style="display:flex; flex-direction:column; align-items:stretch;">
+          <canvas id="calib-graph"
+                  style="width:100%; height:260px; border:1px solid var(--border,#e0e0e0);
+                         border-radius:6px; background:#fff;">
+          </canvas>
+        </div>
+      </div>
+
+      <!-- Gombok -->
+      <div class="calib-actions" style="margin-top:1rem; display:flex; gap:0.5rem; flex-wrap:wrap;">
+        <button class="btn primary" data-action="save-calibration">
+          ${getText('calib_finish_btn')}
+        </button>
+        <button class="btn secondary" data-action="start-calibration">
+          ${getText('calib_start_btn')}
+        </button>
+      </div>
     `;
 
+    // Canvas méret beállítása a tényleges megjelenítési méretre (HiDPI-kompatibilis)
+    const canvas = document.getElementById('calib-graph');
+    if (canvas) {
+      const dpr = window.devicePixelRatio || 1;
+      const rect = canvas.getBoundingClientRect();
+      canvas.width  = Math.round((rect.width  || 400) * dpr);
+      canvas.height = Math.round((rect.height || 260) * dpr);
+      const ctx = canvas.getContext('2d');
+      ctx.scale(dpr, dpr);
+    }
     drawCalibrationGraph(calibrationData);
   }
 }
@@ -1641,99 +2789,98 @@ function drawCalibrationGraph(data) {
   const canvas = document.getElementById('calib-graph');
   if (!canvas || !canvas.getContext) return;
   const ctx = canvas.getContext('2d');
-  const w = canvas.width;
-  const h = canvas.height;
+
+  const dpr = window.devicePixelRatio || 1;
+  const w = canvas.width  / dpr;
+  const h = canvas.height / dpr;
 
   ctx.clearRect(0, 0, w, h);
-
   if (!data || data.length === 0) return;
 
-  const paddingLeft = 40;
-  const paddingRight = 10;
-  const paddingTop = 10;
-  const paddingBottom = 30;
-
-  const xs = data.map(d => d.percent);
+  const paddingLeft = 44, paddingRight = 14, paddingTop = 14, paddingBottom = 32;
   const ys = data.map(d => d.db);
-
-  const minX = 0;
-  const maxX = 100;
-
-  let minY = Math.min.apply(null, ys);
-  let maxY = Math.max.apply(null, ys);
-  const marginY = 2;
-  minY = Math.floor(minY - marginY);
-  maxY = Math.ceil(maxY + marginY);
-
+  let minY = Math.floor(Math.min(...ys) - 3);
+  let maxY = Math.ceil(Math.max(...ys) + 3);
   const plotW = w - paddingLeft - paddingRight;
   const plotH = h - paddingTop - paddingBottom;
 
-  function xToPx(x) {
-    return paddingLeft + ((x - minX) / (maxX - minX)) * plotW;
+  const xToPx = x => paddingLeft + (x / 100) * plotW;
+  const yToPx = y => paddingTop + plotH - ((y - minY) / (maxY - minY)) * plotH;
+
+  // Háttér
+  ctx.fillStyle = '#ffffff';
+  ctx.fillRect(0, 0, w, h);
+
+  // Rács + Y skála
+  ctx.font = '11px sans-serif';
+  const ySteps = Math.max(3, Math.min(8, Math.round((maxY - minY) / 5)));
+  for (let i = 0; i <= ySteps; i++) {
+    const yVal = minY + i * (maxY - minY) / ySteps;
+    const yPx  = yToPx(yVal);
+    ctx.fillStyle = '#666';
+    ctx.textAlign = 'right';
+    ctx.fillText(yVal.toFixed(0), paddingLeft - 5, yPx + 4);
+    ctx.strokeStyle = '#eeeeee';
+    ctx.lineWidth = 0.8;
+    ctx.beginPath(); ctx.moveTo(paddingLeft, yPx); ctx.lineTo(paddingLeft + plotW, yPx); ctx.stroke();
   }
 
-  function yToPx(y) {
-    return paddingTop + plotH - ((y - minY) / (maxY - minY)) * plotH;
-  }
+  // X skála
+  ctx.textAlign = 'center';
+  [20,30,40,50,60,70,80,90,100].forEach(t => {
+    const xPx = xToPx(t);
+    ctx.fillStyle = '#666';
+    ctx.fillText(String(t), xPx, paddingTop + plotH + 18);
+    ctx.strokeStyle = '#f0f0f0';
+    ctx.lineWidth = 0.8;
+    ctx.beginPath(); ctx.moveTo(xPx, paddingTop); ctx.lineTo(xPx, paddingTop + plotH); ctx.stroke();
+  });
 
-  // tengelyek
-  ctx.strokeStyle = '#888';
-  ctx.lineWidth = 1;
+  // Tengelyek
+  ctx.strokeStyle = '#aaa';
+  ctx.lineWidth = 1.5;
   ctx.beginPath();
   ctx.moveTo(paddingLeft, paddingTop);
   ctx.lineTo(paddingLeft, paddingTop + plotH);
   ctx.lineTo(paddingLeft + plotW, paddingTop + plotH);
   ctx.stroke();
 
-  ctx.fillStyle = '#444';
-  ctx.font = '12px sans-serif';
-  ctx.textAlign = 'left';
-
-  // Y skála (dB)
-  const ySteps = Math.max(3, Math.min(8, Math.round((maxY - minY) / 5)));
-  const yStepVal = (maxY - minY) / ySteps;
-  for (let i = 0; i <= ySteps; i++) {
-    const yVal = minY + i * yStepVal;
-    const yPx = yToPx(yVal);
-    ctx.fillText(yVal.toFixed(0), 2, yPx + 4);
-    ctx.strokeStyle = '#eee';
-    ctx.beginPath();
-    ctx.moveTo(paddingLeft, yPx);
-    ctx.lineTo(paddingLeft + plotW, yPx);
-    ctx.stroke();
-  }
-
-  // X skála (%)
-  const xTicks = [20,30,40,50,60,70,80,90,100];
+  // Tengely feliratok
+  ctx.fillStyle = '#999';
+  ctx.font = '10px sans-serif';
   ctx.textAlign = 'center';
-  for (const t of xTicks) {
-    const xPx = xToPx(t);
-    ctx.fillStyle = '#444';
-    ctx.fillText(String(t), xPx, paddingTop + plotH + 14);
-  }
-  ctx.textAlign = 'left';
+  ctx.fillText('%', paddingLeft + plotW / 2, h - 4);
+  ctx.save();
+  ctx.translate(11, paddingTop + plotH / 2);
+  ctx.rotate(-Math.PI / 2);
+  ctx.fillText('dB', 0, 0);
+  ctx.restore();
 
-  // Görbe
   const sorted = data.slice().sort((a, b) => a.percent - b.percent);
-  ctx.strokeStyle = '#007acc';
-  ctx.lineWidth = 2;
+
+  // Area fill
   ctx.beginPath();
-  sorted.forEach((d, idx) => {
-    const x = xToPx(d.percent);
-    const y = yToPx(d.db);
-    if (idx === 0) ctx.moveTo(x, y);
-    else ctx.lineTo(x, y);
-  });
+  sorted.forEach((d, i) => { const x = xToPx(d.percent), y = yToPx(d.db); i === 0 ? ctx.moveTo(x,y) : ctx.lineTo(x,y); });
+  ctx.lineTo(xToPx(sorted[sorted.length-1].percent), paddingTop + plotH);
+  ctx.lineTo(xToPx(sorted[0].percent), paddingTop + plotH);
+  ctx.closePath();
+  ctx.fillStyle = 'rgba(0,122,204,0.10)';
+  ctx.fill();
+
+  // Vonal
+  ctx.strokeStyle = '#007acc';
+  ctx.lineWidth = 2.5;
+  ctx.lineJoin = 'round';
+  ctx.beginPath();
+  sorted.forEach((d, i) => { const x = xToPx(d.percent), y = yToPx(d.db); i === 0 ? ctx.moveTo(x,y) : ctx.lineTo(x,y); });
   ctx.stroke();
 
-  // Pontok
-  ctx.fillStyle = '#007acc';
+  // Pontok (fehér mag + kék kör)
   sorted.forEach(d => {
-    const x = xToPx(d.percent);
-    const y = yToPx(d.db);
-    ctx.beginPath();
-    ctx.arc(x, y, 3, 0, Math.PI * 2);
-    ctx.fill();
+    const x = xToPx(d.percent), y = yToPx(d.db);
+    ctx.beginPath(); ctx.arc(x, y, 4, 0, Math.PI*2);
+    ctx.fillStyle = '#ffffff'; ctx.fill();
+    ctx.strokeStyle = '#007acc'; ctx.lineWidth = 2; ctx.stroke();
   });
 }
 
@@ -1813,12 +2960,20 @@ function createAudiogramSectionHTML(client, evaluationStatusHTML) {
   </section>`;
 }
 function createTrainingPlanHTML(client, statusMessage) {
-  const filters = [1000,1500,2000,3000,4000,8000];
+  const filters = FILTERS_UI;
   const planItemsHTML = client.trainings.map((sessionData, i) => {
     const volumeSummary = `<span style="color:var(--audiogram-right-color)">R:${sessionData.vr}dB</span> / <span style="color:var(--audiogram-left-color)">L:${sessionData.vl}dB</span>`;
-    const activeFilters = filters.map((hz, idx) => sessionData.f[idx] ? (hz < 1000 ? hz : `${hz/1000}k`) : null).filter(Boolean).join(', ');
+    const activeFilters = filters
+      .map((hz) => (sessionData.f[filterDeviceIdx(hz)] ? formatHzChip(hz) : null))
+      .filter(Boolean)
+      .join(', ');
     const filterSummary = activeFilters ? `| ${getText('filters')}: ${activeFilters}` : '';
-    const filterHTML = filters.map((hz, idx) => `<label><input type="checkbox" ${sessionData.f[idx] ? 'checked':''} data-session-index="${i}" data-filter-index="${idx}"> ${hz} Hz</label>`).join('');
+    const filterHTML = filters
+      .map((hz, uiIdx) => {
+        const di = filterDeviceIdx(hz);
+        return `<label><input type="checkbox" ${sessionData.f[di] ? 'checked':''} data-session-index="${i}" data-filter-index="${uiIdx}"> ${hz} Hz</label>`;
+      })
+      .join('');
     return `
     <div class="accordion-item">
       <div class="accordion-header">
@@ -1859,12 +3014,14 @@ function renderClientDatasheetPage(clientId, statusMessage = '', evaluationStatu
   const isNewClient = clientId === 'new';
   let client;
   if (isNewClient) {
-    if (!window.newClient) window.newClient = { id:'new', name:'', dob:'', diagnostics:{ hasAudiogram:true }, audiogram:{ l: Array(11).fill(0), r: Array(11).fill(0) }, trainings: Array.from({length:20}, () => ({vl:65, vr:65, f:Array(6).fill(false)})) };
+    if (!window.newClient) window.newClient = { id:'new', name:'', dob:'', diagnostics:{ hasAudiogram:false, asd:false, stuttering:false }, audiogram:{ l: Array(11).fill(0), r: Array(11).fill(0) }, trainings: Array.from({length:20}, () => ({vl:65, vr:65, f:Array(7).fill(false)})) };
     client = window.newClient;
   } else {
     client = mockClients.find(c => c.id == clientId);
   }
   if (!client) { renderPage('clients'); return; }
+  // Normalizálás: biztosítja, hogy audiogram és f tömbök mindig helyesek
+  normalizeClient(client);
   currentPage = `datasheet_${client.id}`;
 
   if (!isNewClient && client.diagnostics.hasAudiogram) {
@@ -2019,6 +3176,7 @@ function generateRecommendedPlan(clientId) {
     console.log("--> Kor (<=5) vagy autizmus miatt hangerő 65 dB-re állítva.");
   }
   const filtersToSet = [false,false,false,false,false,false];
+  const hasManualFilters = (client.trainings||[]).some(s => s && Array.isArray(s.f) && s.f.some(Boolean));
   let filterMessage = getText('no_filter_needed');
   if (analysis.totalPeakCount >= 4) {
     if (analysis.hasPeakAt.p2000 && analysis.hasPeakAt.p8000) {
@@ -2043,7 +3201,9 @@ function generateRecommendedPlan(clientId) {
       }
     }
   }
-  client.trainings.forEach(session => { session.f = filtersToSet.slice(); });
+  if (!hasManualFilters) {
+    client.trainings.forEach(session => { session.f = filtersToSet.slice(); });
+  }
   if (client.diagnostics.stuttering) {
     for (let i=10;i<20;i++) client.trainings[i].vl = Math.round(client.trainings[i].vr * 0.7);
     stutteringMessage = getText('stuttering_volume_reduction');
@@ -2069,8 +3229,13 @@ function saveClient(event, clientId) {
     clientToSave.trainings[i].vl = parseInt(vlInput.value, 10);
     clientToSave.trainings[i].vr = parseInt(vrInput.value, 10);
     const filterCheckboxes = sessionContainer.querySelectorAll('.filter-grid input[type="checkbox"]');
-    filterCheckboxes.forEach((cb, idx) => {
-      clientToSave.trainings[i].f[idx] = cb.checked;
+    // UI checkbox order is FILTERS_UI; firmware expects FILTERS_DEVICE.
+    // Start from a clean slate (7 elements for 7 possible notch freqs), then map each UI checkbox.
+    clientToSave.trainings[i].f = [false,false,false,false,false,false,false];
+    filterCheckboxes.forEach((cb, uiIdx) => {
+      const hz = FILTERS_UI[uiIdx];
+      const di = filterDeviceIdx(hz);
+      clientToSave.trainings[i].f[di] = cb.checked;
     });
   }
 
@@ -2080,6 +3245,9 @@ function saveClient(event, clientId) {
     clientToSave.id = mockClients.length > 0
       ? Math.max(...mockClients.map(c => c.id)) + 1
       : 0;
+    // ensure no stale cached values for a reused id (after deleting all clients)
+    try { localStorage.removeItem(`client_done_${clientToSave.id}`); localStorage.removeItem(`client_eta_${clientToSave.id}`); } catch(_) {}
+
     mockClients.push(JSON.parse(JSON.stringify(clientToSave)));
     delete window.newClient;
     setFormClean();
@@ -2092,25 +3260,51 @@ function saveClient(event, clientId) {
   persistClients();
 }
 
+
 function deleteClient(clientId) {
   if (clientId === 'new' || !confirm(getText('delete_confirm'))) return;
 
+  // remove per-client cached values to avoid stale done/ETA after delete + recreate
+  try {
+    localStorage.removeItem(`client_done_${clientId}`);
+    localStorage.removeItem(`client_eta_${clientId}`);
+  } catch (_) {}
+
   // Összehasonlítás szövegesen, hogy a "1" és 1, illetve "P1" típusú ID-k is működjenek
   mockClients = mockClients.filter(c => String(c.id) !== String(clientId));
+
+  // prune anything else that no longer matches current ids
+  try { pruneClientLocalCache(mockClients.map(c => c.id)); } catch (_) {}
 
   showNotification('delete_success');
   persistClients();
   renderPage('clients');
 }
 
-function updateClock() {
-  const clockElement = document.getElementById('header-clock');
-  if (clockElement) {
-    const now = new Date();
-    const hours = String(now.getHours()).padStart(2, '0');
-    const minutes = String(now.getMinutes()).padStart(2, '0');
-    const seconds = String(now.getSeconds()).padStart(2, '0');
-    clockElement.textContent = `${hours}:${minutes}:${seconds}`;
+
+
+
+async function updateHeaderDeviceInfo() {
+  const elFw  = document.getElementById('di-fw');
+  const elSn  = document.getElementById('di-sn');
+  const elMac = document.getElementById('di-mac');
+  if (!elFw || !elSn || !elMac) return;
+
+  try {
+    const r = await fetch('/api/status', { cache: 'no-store' });
+    if (!r.ok) throw new Error('HTTP ' + r.status);
+    const s = await r.json();
+
+    const fw  = s.fw  || s.firmware || '--';
+    const bld = s.bld || s.build    || '';
+    const sn  = s.sn  || s.serial   || '--';
+    const mac = s.mac || s.mac_sta  || '--';
+
+    elFw.textContent  = bld ? `${fw} | ${bld}` : `${fw}`;
+    elSn.textContent  = `${sn}`;
+    elMac.textContent = `${mac}`;
+  } catch (e) {
+    // Transient network issues can happen; keep last known values.
   }
 }
 
@@ -2134,6 +3328,21 @@ function setupEventListeners() {
 
   contentArea.addEventListener('click', (event) => {
     const target = event.target;
+
+    // Kliensek lista: befejezett blokkok inline szerkesztése
+    const doneDisplay = target && target.closest && target.closest('.done-display');
+    if (doneDisplay) {
+      const cid = doneDisplay.getAttribute('data-client-id');
+      const wrap = doneDisplay.closest('.done-wrap');
+      const input = wrap ? wrap.querySelector('.done-edit') : null;
+      if (input) {
+        doneDisplay.style.display = 'none';
+        input.style.display = 'inline-block';
+        input.value = (input.value || '0');
+        setTimeout(()=>{ try{ input.focus(); input.select(); }catch(_){} }, 0);
+      }
+      return;
+    }
 
     const stepperButton = target.closest('.stepper-btn');
     if (stepperButton) {
@@ -2177,6 +3386,7 @@ function setupEventListeners() {
         'generate-basic-plan': () => generateBasicPlan(clientId),
         'generate-recommended-plan': () => generateRecommendedPlan(clientId),
         'delete-client': () => deleteClient(clientId),
+        'activate-client': () => activateClient(clientId),
         'start-calibration': () => startCalibration(),
         'record-calib-step': () => recordCalibStep(),
         'save-calibration': () => saveCalibration(),
@@ -2188,6 +3398,7 @@ function setupEventListeners() {
         'test-white-noise': () => startTestWhiteNoise(),
         'test-music': () => startTestMusic(),
         'test-stop': () => stopTestPlayback(),
+        'refresh-clients': () => refreshClientsPage(),
       };
       if (actions[action]) actions[action]();
     }
@@ -2196,6 +3407,14 @@ function setupEventListeners() {
   contentArea.addEventListener('input', (event) => {
     setFormDirty();
     const target = event.target;
+
+    // Kliensek lista: done-edit mezőben csak számok (mentés majd blur/Enter-re)
+    if (target && target.classList && target.classList.contains('done-edit')) {
+      // csak számjegyek
+      const cleaned = String(target.value || '').replace(/[^0-9]/g,'').slice(0,2);
+      target.value = cleaned;
+      return;
+    }
 
     if (target.id === 'diag-audiogram-checkbox') {
       const form = target.closest('form');
@@ -2229,8 +3448,13 @@ function setupEventListeners() {
       if (!isNaN(dB)) {
         const valueSpan = document.getElementById('test-volume-value');
         if (valueSpan) valueSpan.textContent = dB;
-        const percent = getPercentForDb(dB);
-        if (!isNaN(percent)) setOutputVolume(percent);
+        // FONTOS: a csúszka mozgatása önmagában ne állítsa át a készülék kimeneti
+        // hangerőszintjét, ha csak "rákattintottunk" a Fejhallgató oldalra.
+        // Csak akkor küldünk /api/output-ot, ha teszt lejátszás / kalibráció fut.
+        if (g_allowLiveOutputVolume) {
+          const percent = getPercentForDb(dB);
+          if (!isNaN(percent)) setOutputVolume(percent);
+        }
       }
     } else {
       const accordionItem = target.closest('.accordion-item');
@@ -2245,6 +3469,60 @@ function setupEventListeners() {
       }
     }
   });
+
+  // Done mező mentése: blur/Enter (kattintásra szerkeszthető, nincs léptetés)
+  function commitDoneEdit(input, cancel){
+    if (!input) return;
+    const cid = input.getAttribute('data-client-id');
+    const wrap = input.closest('.done-wrap');
+    const display = wrap ? wrap.querySelector('.done-display') : null;
+
+    if (cancel){
+      // vissza, mentés nélkül
+      if (display){ display.style.display = 'inline-block'; }
+      input.style.display = 'none';
+      return;
+    }
+
+    let v = parseInt((input.value || '').replace(/[^0-9]/g,''), 10);
+    if (!Number.isFinite(v)) v = 0;
+    v = Math.max(0, Math.min(20, v));
+
+    try { localStorage.setItem(`client_done_${cid}`, String(v)); } catch(_) {}
+
+    // kijelzés: ha 0 és "soha nem volt még", akkor —/20 vagy 0/20 az aktív/ETA szerint
+    let etaText = '—';
+    try{
+      const row = input.closest('tr');
+      const etaCell = row ? row.querySelector('.col-eta') : null;
+      if (etaCell) etaText = (etaCell.textContent || '').trim() || '—';
+    }catch(_){}
+    const isActive = (()=>{ try{ return window.__clientsLastStatus && String(window.__clientsLastStatus.active_client_id) === String(cid); }catch(_){ return false; }})();
+    const hasStored = (()=>{ try{ return getDoneInfo(cid).has; }catch(_){ return true; }})();
+    const doneText = (!hasStored && v===0 && etaText==='—' && !isActive) ? '—/20' : `${v}/20`;
+
+    if (display){
+      display.textContent = doneText;
+      display.style.display = 'inline-block';
+    }
+    input.style.display = 'none';
+  }
+
+  contentArea.addEventListener('keydown', (event) => {
+    const t = event.target;
+    if (t && t.classList && t.classList.contains('done-edit')) {
+      if (event.key === 'Enter') { event.preventDefault(); commitDoneEdit(t, false); }
+      if (event.key === 'Escape') { event.preventDefault(); commitDoneEdit(t, true); }
+    }
+  });
+
+  contentArea.addEventListener('focusout', (event) => {
+    const t = event.target;
+    if (t && t.classList && t.classList.contains('done-edit')) {
+      commitDoneEdit(t, false);
+    }
+  }, true);
+
 }
 
 // --- MAIN APP INITIALIZATION ---
@@ -2254,8 +3532,8 @@ document.addEventListener('DOMContentLoaded', async () => {
   setupEventListeners();
   renderPage('clients', document.getElementById('nav-clients'));
   startPresenceKeepalive();
-  updateClock();
-  setInterval(updateClock, 1000);
+  updateHeaderDeviceInfo();
+  setInterval(updateHeaderDeviceInfo, 10000);
 });
 
 setInterval(() => {
@@ -2268,7 +3546,7 @@ window.addEventListener('beforeunload', () => {
 // ================= MQTT (remote) ===========================
 ;(function(){
   const REMOTE_MQTT = {
-    enabled: true,
+    enabled: false, // KIKAPCSOLVA
     host: "1ff9493a12ff4399b4aff2d214da09ae.s1.eu.hivemq.cloud",
     port: 8884,
     wsPath: "/mqtt",

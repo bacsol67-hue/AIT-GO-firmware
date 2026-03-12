@@ -4,7 +4,7 @@
     "name": "Kiss Anna",
     "dob": "2017-03-22",
     "diagnostics": { "asd": false, "stuttering": false, "hasAudiogram": false },
-    "audiogram": { "l": [], "r": [] },
+    "audiogram": { "l": [0,0,0,0,0,0,0,0,0,0,0], "r": [0,0,0,0,0,0,0,0,0,0,0] },
     "trainings": [
       { "vl": 65, "vr": 65, "f": [false, false, false, false, false, false] },
       { "vl": 66, "vr": 65, "f": [true,  false, false, false, false, false] },

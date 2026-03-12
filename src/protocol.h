@@ -60,6 +60,8 @@ void protocol_adjust_master_volume_40(int delta);
 bool protocol_get_current_volume_percent_lr(uint8_t* outL, uint8_t* outR);
 // Returns the current max(L,R) volume mapped to 1..40 scale (0 if unavailable).
 uint8_t protocol_get_current_volume_40();
-// A master volume (dB offset) állítás log mentése csak akkor történjen, amikor a hangerő overlay eltűnik.
-void protocol_commit_pending_volume();
+// A master volume (dB offset) állítás log mentése.
+// - force=false: debounce (csak ha már 3s óta nem változott)
+// - force=true : azonnal ment (pl. overlay eltűnésekor)
+void protocol_commit_pending_volume(bool force = false);
 

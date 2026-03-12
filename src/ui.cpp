@@ -10,8 +10,10 @@
 #include <OpenFontRender.h>
 #include <esp_heap_caps.h>
 #include <esp_mac.h>
-#include "protocol.h"  // Ezt is!
+#include "protocol.h"
+#include "i2c_bus.h"  // Ezt is!
 #include "ui_gauge.h"
+#include "runtime_state.h"
 
 void ui_on_touch(int x, int y);
 void ui_on_playpause_touched();
@@ -231,6 +233,10 @@ static void ui_draw_text_centered(const String& s, int cx, int cy, int px) {
 // ---- belső állapot ----
 static UiState g_ui_state = UI_IDLE;
 
+// Defer UI state changes coming from other tasks (e.g. web server callbacks)
+static volatile bool   g_ui_state_pending = false;
+static volatile UiState g_ui_state_req    = UI_IDLE;
+
 static String g_clock_str = "--:--";
 static String g_date_str  = "----.--.--";
 
@@ -298,6 +304,11 @@ static bool g_force_status_redraw = false;
 
 // redraw időzítés
 static bool     g_dirty     = true;
+static bool     g_need_full_clear = true;
+static bool     g_need_topbar_clear = true;
+static uint32_t g_no_full_clear_until_ms = 0;  // boot->main stabilizáló ablak (villanás elkerülése)  // clear top bar region once (boot residue)
+  // csak képernyőváltáskor töröljünk teljeset (villanás nélkül)
+
 static uint32_t g_last_draw = 0;
 static const uint32_t UI_REDRAW_MIN_INTERVAL_MS = 120;
 
@@ -606,7 +617,7 @@ static void draw_training_overlay_minimal(bool force) {
   // Alul: logó + kliensnév (középen). Tréning közben nem írunk plusz üzenetet.
   if (hasClient) {
     // Fejhallgató kihúzva tréning közben: kötelező figyelmeztetés a felső sorban.
-    String warn = audio_headphone_inserted() ? "" : String("Csatlakoztasd a fejhallgatót");
+    String warn = audio_headphone_cached() ? "" : String("Csatlakoztasd a fejhallgatót");
     draw_client_bottom_bar(client, warn, block, BottomBlockMode::RUN);
   }
 
@@ -657,7 +668,7 @@ static void ui_clear_volume_overlay_region() {
 static void ui_draw_volume_bar(bool force) {
   // Overlay: csak tréning közben, vezetékes fejhallgatóval.
   const bool training_active = (g_train_remaining > 0);
-  if (!training_active || !audio_headphone_inserted() || !g_vol_overlay_visible) {
+  if (!training_active || !audio_headphone_cached() || !g_vol_overlay_visible) {
     g_vol_btns_hit_valid = false;
     g_vol_slider_hit_valid = false;
     return;
@@ -951,7 +962,7 @@ void draw_training_center_and_title
   if (iconY > iconMaxY) iconY = iconMaxY;
 
   const char* iconPath = ICON64_PLAY;
-  bool hpConnected = audio_headphone_inserted();
+  bool hpConnected = audio_headphone_cached();  // cache: Wire1 csak audioTask-ból
   if (!hpConnected) {
     iconPath = ICON64_HP;
   } else {
@@ -1041,15 +1052,26 @@ static void refresh_wifi_icon() {
   // WiFi ikon: csak változáskor rajzoljuk újra, különben villoghat.
   static bool inited = false;
   static bool last_ok = false;
-  const bool ok = g_wifi_ok;
+  static bool last_vis = false;
+
+  WifiStatus ws;
+  rt_get_wifi(&ws);
+
+  const bool vis = ws.trainer_visible || ws.client_visible || ws.connected;
+  const bool ok  = ws.connected;
+
   if (!g_force_status_redraw) {
-    if (inited && ok == last_ok) return;
+    if (inited && ok == last_ok && vis == last_vis) return;
   }
   inited = true;
-  last_ok = ok;
+  last_ok  = ok;
+  last_vis = vis;
+
   clear_icon_rect(POS_WIFI_X, POS_WIFI_Y);
+
   // Ha a cél SSID nem látható, ne jelenítsünk meg WiFi ikont.
-  if (!g_wifi_visible) return;
+  if (!vis) return;
+
   draw_png_display(ok ? ICON_WIFI_ON : ICON_WIFI_OFF, POS_WIFI_X, POS_WIFI_Y);
 }
 
@@ -1059,24 +1081,11 @@ static void refresh_hp_icon() {
   static bool last_raw = false;
   static uint32_t raw_changed_ms = 0;
 
-  const bool raw = audio_headphone_inserted();
-  const uint32_t now = millis();
+  RuntimeAudioState as;
+  rt_get_audio(&as);
+  const bool raw = as.headphone_inserted;
 
-  // Boot screen refresh window (~2.2s). Allows FS/TTF to become ready and then redraw cleanly once.
-  if (!g_boot_done) {
-    const uint32_t elapsed = (uint32_t)(now - g_boot_start_ms);
-    if (elapsed < 2200) {
-      if (g_boot_text_dirty || !g_boot_drawn) {
-        ui_draw_boot_screen(false);
-        g_boot_drawn = true;
-        g_boot_text_dirty = false;
-      }
-      return; // keep boot screen stable; skip heavy UI
-    } else {
-      g_boot_done = true;
-      g_dirty = true;
-    }
-  }
+  const uint32_t now = millis();
 
   if (!inited) {
     last_raw = raw;
@@ -1099,6 +1108,7 @@ static void refresh_hp_icon() {
     g_training_ui_initialized         = false;
     g_training_bottom_bar_initialized = false;
     g_train_cd_rect_ready             = false;
+    g_need_full_clear                 = true;  // képernyő tartalom változhat -> törölhető
   }
 
   // Csak akkor frissítünk, ha még nem rajzoltuk ki egyszer sem,
@@ -1121,18 +1131,36 @@ static void refresh_mqtt_icon() {
   static bool inited = false;
   static bool last_connected = false;
   static bool last_active = false;
+  static bool last_enabled = false;
+
+  WifiStatus ws;
+  rt_get_wifi(&ws);
+  const bool vis_wifi = ws.trainer_visible || ws.client_visible || ws.connected;
+  const bool ok_wifi  = ws.connected;
+
+  RuntimeMqttState ms;
+  rt_get_mqtt(&ms);
+
+  const bool enabled   = ms.enabled;
+  const bool connected = ms.connected;
+  const bool active    = ms.allow_cmds;
+
   if (!g_force_status_redraw) {
-    if (inited && last_connected == g_mqtt_connected && last_active == g_mqtt_active) return;
+    if (inited && last_connected == connected && last_active == active && last_enabled == enabled) return;
   }
   inited = true;
-  last_connected = g_mqtt_connected;
-  last_active = g_mqtt_active;
+  last_connected = connected;
+  last_active = active;
+  last_enabled = enabled;
+
   clear_icon_rect(POS_MQTT_X, POS_MQTT_Y);
+
   // WiFi kapcsolat nélkül MQTT ikont sem rajzolunk.
-  if (!g_wifi_visible || !g_wifi_ok) return;
+  if (!vis_wifi || !ok_wifi || !enabled) return;
+
   const char* mi = ICON_MQTT_OFF;
-  if (g_mqtt_connected) {
-    mi = g_mqtt_active ? ICON_MQTT_GREEN : ICON_MQTT_ORANGE;
+  if (connected) {
+    mi = active ? ICON_MQTT_GREEN : ICON_MQTT_ORANGE;
   }
   draw_png_display(mi, POS_MQTT_X, POS_MQTT_Y);
 }
@@ -1537,8 +1565,48 @@ static void draw_done_screen_static(const AitClient& client) {
 // Összes releváns rész újrarajzolása (nem törlünk teljes képernyőt)
 
 static void ui_redraw_all_immediate() {
-  // teljes képernyő törlés csak akkor, amikor tényleg kell (g_dirty)
-  M5.Display.fillRect(0, 0, LCD_W, LCD_H, TFT_BLACK);
+  // Teljes törlés csak képernyőváltáskor kell (különben villanás). Általános státusz-frissítésnél ne töröljünk.
+  // Fontos: tréning közben a UI csak részleges redraw-t csinál (óra + alsó sáv), ezért ilyenkor TILOS
+  // teljes képernyőt letörölni, mert fekete maradna a háttér, és csak a "változó" részek rajzolódnának ki.
+  const bool training_active = (g_train_remaining > 0);
+
+// A "full clear" csak olyan képernyőn engedhető meg, ahol a teljes UI úgyis full redraw-t csinál.
+// A gauge-alapú képernyők (READY/COOLDOWN/DAILY_LIMIT) és a tréning képernyő részleges rajzolást használnak,
+// ezért ott TILOS a teljes képernyő törlése, különben fekete marad a háttér és csak a változó részek rajzolódnak ki.
+if (g_need_full_clear) {
+  bool allow_full_clear = true;
+
+  // Boot->main után rövid ideig tiltsuk a full clear-t a főképernyőn, hogy ne villanjon.
+  if (g_ui_state == UI_TRAINER && g_no_full_clear_until_ms != 0 && (int32_t)(millis() - g_no_full_clear_until_ms) < 0) {
+    allow_full_clear = false;
+  }
+
+  if (training_active) {
+    allow_full_clear = false;
+  } else {
+    // Ha aktív kliens van, és a protokoll READY/WAIT típusú (gauge), inkább invalidáljuk a gauge cache-t,
+    // és hagyjuk, hogy a UI saját maga rajzolja újra a szükséges régiókat.
+    int activeIdx0 = state_get_active_client_idx();
+    if (activeIdx0 >= 0) {
+      int waitSec0 = 0;
+      int nb0 = 0;
+      ProtoStartGate gate0 = protocol_check_start_gate(&waitSec0, &nb0);
+
+      const bool gauge_screen = (gate0 != PROTO_GATE_OK) || (waitSec0 > 0);
+      if (gauge_screen) {
+        allow_full_clear = false;
+        ui_gauge_invalidate(); // következő render full redraw-t csinál a gauge sávban
+      }
+    }
+  }
+
+  if (allow_full_clear) {
+    M5.Display.fillRect(0, 0, LCD_W, LCD_H, TFT_BLACK);
+  }
+
+  // A "full clear" igényt itt elhasználtuk (akár töröltünk, akár cache-t invalidáltunk).
+  g_need_full_clear = false;
+}
 
   // READY countdown state reset (ne maradjon aktív más képernyőkön)
   g_ready_cd_rect_ready = false;
@@ -1550,6 +1618,13 @@ static void ui_redraw_all_immediate() {
   g_last_ready_tick_ms = 0;
 
   // Topbar ikonok
+// Boot->main vagy "no full clear" esetén előfordulhat, hogy a boot logó maradványa a topbar szélein látszik.
+// Itt egyszer célzottan töröljük a TOPBAR sávot, villanás nélkül.
+if (g_need_topbar_clear) {
+  M5.Display.fillRect(0, 0, LCD_W, TOPBAR_H, TFT_BLACK);
+  g_need_topbar_clear = false;
+}
+
   g_force_status_redraw = true;
   refresh_wifi_icon();
   refresh_hp_icon();
@@ -1558,9 +1633,14 @@ static void ui_redraw_all_immediate() {
 
   refresh_logo_top();
   g_force_status_redraw = false;
-  const bool training_active = (g_train_remaining > 0);
   if (training_active) {
-    // tréning alatt nem itt rajzolunk (a training ág kezeli)
+    // Tréning alatt is lehet képernyőváltás (touch, overlay, stb.), ilyenkor a "full clear" helyett
+    // célzottan rajzoljuk újra a tréning középrészt + alsó sávot.
+    if (g_need_full_clear) {
+      draw_training_center_and_title();
+      draw_training_overlay_minimal(true);
+      g_need_full_clear = false;
+    }
     return;
   }
 
@@ -1600,7 +1680,10 @@ static void ui_redraw_all_immediate() {
 
   // B képernyő: indítható
   draw_ready_screen_static(client, nextBlock);
+
+  g_need_full_clear = false;
 }
+
 
 
 
@@ -1742,6 +1825,12 @@ static void ui_draw_boot_screen(bool force) {
 // ---- PUBLIC API ----
 void ui_begin() {
   Serial.println("[UI] Inicializálás...");
+
+  // Firmware version string for boot screen (from build_flags -DAITGO_FIRMWARE_VERSION=...)
+  #ifdef AITGO_FIRMWARE_VERSION
+    g_fw_version = String(AITGO_FIRMWARE_VERSION);
+  #endif
+
   M5.Display.setColorDepth(16);
   M5.Display.setTextWrap(false);
 
@@ -1752,6 +1841,7 @@ void ui_begin() {
   g_logo_drawn = false;
 
   g_boot_start_ms = millis();
+  rt_set_booting(true);
   g_boot_drawn = false;
   g_boot_done = false;
   g_boot_text_dirty = true;
@@ -1771,6 +1861,37 @@ void ui_loop() {
   static uint32_t last_ready_gauge = 0;   // READY/cooldown gauge frissítés (ms)
 
   uint32_t now = millis();
+
+  // ---- Boot képernyő (villanásmentes) ----
+  // A boot képernyőt ~2.2s-ig stabilan tartjuk, hogy FS/TTF be tudjon töltődni.
+  // Utána egyetlen "full clear" redraw, majd innentől csak szükség szerint frissítünk.
+  if (rt_is_booting()) {
+    const uint32_t elapsed = (uint32_t)(now - g_boot_start_ms);
+    if (elapsed < 2200) {
+      if (g_boot_text_dirty || !g_boot_drawn) {
+        ui_draw_boot_screen(false);
+        g_boot_drawn = true;
+        g_boot_text_dirty = false;
+      }
+      return;
+    }
+    // Boot vége -> egyszeri teljes redraw (képernyőváltás)
+    rt_set_booting(false);
+    g_need_topbar_clear = true;
+    // Boot->main után rövid ideig ne legyen újabb full clear (különben villan a fő képernyő)
+    g_no_full_clear_until_ms = millis() + 1500;
+
+    g_need_full_clear = true;
+    g_need_topbar_clear = true;
+    g_dirty = true;
+  }
+
+
+  // Apply deferred UI state change requests (safe cross-task handoff)
+  if (g_ui_state_pending) {
+    g_ui_state_pending = false;
+    ui_set_state((UiState)g_ui_state_req);
+  }
   bool training_active = (g_train_remaining > 0);
 
   // --- Fejhallgató ikon debounce (jack kihúzásnál) ---
@@ -1883,7 +2004,7 @@ void ui_loop() {
 
     // mód: ikon / logika
     int mode = 0;
-    if (!audio_headphone_inserted()) mode = 2;
+    if (!audio_headphone_cached()) mode = 2;
     else if (protocol_is_session_paused()) mode = 1;
     else mode = 0;
 
@@ -1954,9 +2075,9 @@ void ui_loop() {
     // --- Hangerő overlay auto-hide (30s) ---
     if (g_vol_overlay_visible) {
       // Ha közben kihúzzák a fejhallgatót, azonnal tüntessük el.
-      if (!audio_headphone_inserted()) {
+      if (!audio_headphone_cached()) {
         // Commit last volume tweak (persist once) when the overlay is dismissed.
-        protocol_commit_pending_volume();
+        protocol_commit_pending_volume(true);
         g_vol_overlay_visible = false;
         g_vol_btns_hit_valid = false;
         g_vol_slider_hit_valid = false;
@@ -1971,7 +2092,7 @@ void ui_loop() {
         g_center_icon_hit_valid = true; g_center_icon_last_path = nullptr;
       } else if ((uint32_t)(now - g_vol_overlay_last_touch_ms) >= VOLUME_OVERLAY_TIMEOUT_MS) {
         // Commit last volume tweak (persist once) when the overlay times out.
-        protocol_commit_pending_volume();
+        protocol_commit_pending_volume(true);
         g_vol_overlay_visible = false;
         g_vol_btns_hit_valid = false;
         g_vol_slider_hit_valid = false;
@@ -1979,7 +2100,7 @@ void ui_loop() {
         int remaining2 = g_train_remaining;
         if (remaining2 < 0) remaining2 = 0;
         int mode2 = 0;
-        if (!audio_headphone_inserted()) mode2 = 2;
+        if (!audio_headphone_cached()) mode2 = 2;
         else if (protocol_is_session_paused()) mode2 = 1;
         else mode2 = 0;
         UiGaugeState gs = (mode2 == 2) ? UiGaugeState::READY : (mode2 == 1 ? UiGaugeState::PAUSED : UiGaugeState::RUNNING);
@@ -2035,7 +2156,18 @@ void ui_set_firmware_version(const String& fw) {
 
 
 void ui_set_state(UiState st) {
-  if (g_ui_state != st) { g_ui_state = st; g_dirty = true; }
+  if (g_ui_state != st) {
+    g_ui_state = st;
+    g_dirty = true;
+    // Valódi képernyőváltáskor engedjük a full clear-t azonnal
+    g_no_full_clear_until_ms = 0;
+    g_need_full_clear = true;
+  }
+}
+
+void ui_request_state(UiState st) {
+  g_ui_state_req = st;
+  g_ui_state_pending = true;
 }
 
 
@@ -2183,6 +2315,7 @@ void ui_update_training_status(const String& status_line, int remaining_sec)
   // 2) Friss belépés tréningbe -> egyszeri teljes redraw előkészítése
   if (!was_training && training_now) {
     g_dirty                          = true;
+    g_need_full_clear                 = true;
     g_training_ui_initialized        = false;
     g_training_bottom_bar_initialized= false;
     g_training_ui_last_sec           = -1;
@@ -2203,6 +2336,7 @@ void ui_update_training_status(const String& status_line, int remaining_sec)
     g_training_ui_last_sec           = -1;
     g_train_cd_rect_ready          = false;
     g_dirty                          = true;
+    g_need_full_clear                 = true;
 
     g_vol_overlay_visible = false;
     g_vol_btns_hit_valid = false;
@@ -2226,16 +2360,34 @@ void ui_update_mqtt(bool connected, bool active) {
 
 // Touch poll (main loop vagy ui_loop végén):
 bool ui_main_touch_poll() {
+    if (!i2c_lock(2)) return false;
     auto event = M5.Touch.getDetail();
+    i2c_unlock();
     if (event.wasPressed()) {
-        Serial.printf("[UI] Touch x=%d y=%d\n", event.x, event.y);
-        ui_on_touch(event.x, event.y);
+            ui_on_touch(event.x, event.y);
         return true;
     }
     return false;
 }
 
 void ui_on_touch(int x, int y) {
+  // Ismétlődő érintés szűrő: ugyanaz a pozíció 150ms-en belül többször = csak egyszer kezeljük.
+  // Ez szűri a FT6336 által generált "phantom repeat" eseményeket (fejhallgató csatlakoztatás
+  // kapacitív csatolása, ujj tartás közben generált duplikált touch eventok).
+  {
+    static int      s_last_x  = -999;
+    static int      s_last_y  = -999;
+    static uint32_t s_last_ms = 0;
+    const uint32_t now_t = millis();
+    if (abs(x - s_last_x) <= 6 && abs(y - s_last_y) <= 10 &&
+        now_t - s_last_ms < 150) {
+      return;  // gyors ismétlés ugyanazon a pozíción -> eldobjuk
+    }
+    s_last_x  = x;
+    s_last_y  = y;
+    s_last_ms = now_t;
+  }
+
   Serial.printf("[UI] ui_on_touch() x=%d y=%d\n", x, y);
 
   const bool training_active = (g_train_remaining > 0);
@@ -2277,7 +2429,7 @@ void ui_on_touch(int x, int y) {
     if (x >= (g_center_icon_x - HIT_PAD) && x < (g_center_icon_x + g_center_icon_w + HIT_PAD) &&
         y >= (g_center_icon_y - HIT_PAD) && y < (g_center_icon_y + g_center_icon_h + HIT_PAD)) {
       // csak vezetékes fejhallgatóval engedjük
-      if (!audio_headphone_inserted()) {
+      if (!audio_headphone_cached()) {
         Serial.println("[UI] Nincs vezetékes fejhallgató -> nem indítunk zenét.");
         // ikon frissítés (headphone)
         g_center_icon_last_path = nullptr;
@@ -2290,15 +2442,16 @@ void ui_on_touch(int x, int y) {
       // - ready képernyőn: play (következő blokk indítása)
       if (training_active) {
         Serial.println("[UI] Ikon -> TOGGLE (PAUSE/RESUME)");
-        // Ne csipogjunk a zene alatt: ha épp fut, először pause, utána beep.
-        // Ha paused állapotból ...
         const bool was_paused = protocol_is_session_paused();
+
+        // Azonnali ikon frissítés: ne várjunk a protocol_loop következő tickjére
+        g_center_icon_last_path = nullptr;
+        g_dirty = true;
+
         if (was_paused) {
-          ui_safe_beep(2000, 60, 140);
-          protocol_handle_pause(); // RESUME
+          protocol_handle_pause(); // RESUME (beep a resume_internal()-ből)
         } else {
-          protocol_handle_pause(); // PAUSE
-          ui_safe_beep(2000, 60, 140);
+          protocol_handle_pause(); // PAUSE (beep a pause_internal()-ből)
         }
       } else {
         Serial.println("[UI] Ikon -> PLAY");
@@ -2314,18 +2467,21 @@ void ui_on_touch(int x, int y) {
           return;
         }
 
-        // (H) beep (csak belső hangszóró)
+        g_dirty = true;
+
+        // Beep: az audió modul még ki van kapcsolva, M5.Speaker biztonságos
         ui_safe_beep(2000, 60, 140);
 
-        // (F) zene (audio.cpp automatikusan a jack kimenetre routol)
+        // Zene + prompt indítása (ez lassú: ~3-4 mp, ikon a tréning képernyővel vált)
         protocol_handle_play();
-      }
+        return;
+      }  // end else (PLAY)
 
-      // ikon biztos frissítése
+      // ikon biztos frissítése (TOGGLE ágból ideér ha nem returnölt)
       g_center_icon_last_path = nullptr;
       return;
-    }
-  }
+    }  // end center icon hitbox
+  }  // end g_center_icon_hit_valid
 
   
   // COOLDOWN / start-gate: ha a tréning nem aktív és még várakozni kell,
@@ -2344,7 +2500,7 @@ void ui_on_touch(int x, int y) {
 
 // 2) Hangerő overlay megnyitása csak a középső mező BAL/JOBB oldalán.
   // Így a középső PLAY/PAUSE ikon érintése nem hozza elő a +/− és csúszka elemeket.
-  if (training_active && audio_headphone_inserted()) {
+  if (training_active && audio_headphone_cached()) {
     const int w = M5.Display.width();
     const int h = M5.Display.height();
     const int midTop = TOPBAR_H + 6;
@@ -2373,9 +2529,22 @@ void ui_on_touch(int x, int y) {
 }
 
 // Play/Pause logika (ikon / alsó BAL)
+// Azonnali ikon újrarajzolás: PAUSE ikon megjelenítése a prompt előtt.
+// protocol_handle_play()-ból hívjuk, mielőtt a prompt lejátszódna.
+void ui_force_pause_icon()
+{
+  if (!g_center_icon_hit_valid) return;
+  const int pad = 2;
+  M5.Display.fillRect(g_center_icon_x - pad, g_center_icon_y - pad,
+                      g_center_icon_w + pad * 2, g_center_icon_h + pad * 2,
+                      TFT_BLACK);
+  draw_png_display(ICON64_PAUSE, g_center_icon_x, g_center_icon_y);
+  g_center_icon_last_path = ICON64_PAUSE;
+}
+
 void ui_on_playpause_touched() {
   // Marad kompatibilitásból, de már nem használjuk a régi 'alsó harmad' logikát.
-  if (!audio_headphone_inserted()) return;
+  if (!audio_headphone_cached()) return;
   // Tréning közben: a protocol_handle_pause() toggol (PAUSE/RESUME).
   // Ha nincs aktív tréning, akkor PLAY.
   if (protocol_is_session_paused() || audio_is_playing()) {

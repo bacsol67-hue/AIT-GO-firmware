@@ -1,8 +1,10 @@
 #include "prompts.h"
+#include "i2c_bus.h"
 #include "audio.h"
 
 #include <Arduino.h>
 #include <SD.h>
+#include <M5Unified.h>
 
 // -----------------------------------------------------------------------------
 // Beep (UI visszajelzés)
@@ -12,11 +14,17 @@
 // ESP8266Audio I2S kimenetével (zene helyett zaj / csend).
 //
 // A stabil alapfunkciókhoz a beepet ideiglenesen kikapcsoljuk.
-// Következő lépésben a beepet az audio pipeline-on belül (prompt WAV / belső mixer)
-// oldjuk meg, I2S konfliktus nélkül.
-void prompts_beep(uint16_t /*freq_hz*/, uint16_t /*duration_ms*/, uint8_t /*volume*/)
+void prompts_beep(uint16_t freq_hz, uint16_t duration_ms, uint8_t volume)
 {
-  // no-op
+  // Belső hangszóró (M5.Speaker) - csak akkor hívható, ha az audioTask I2S drivere
+  // nem aktív (azaz audio_module_power_down() után, idle állapotban).
+  // Tréning közben ne hívjuk - ott audio_beep() az I2S pipeline-on játszik.
+  if (!i2c_lock(50)) return;
+  M5.Speaker.setVolume(volume);
+  M5.Speaker.tone(freq_hz, duration_ms);
+  delay(duration_ms + 10);
+  M5.Speaker.setVolume(0);
+  i2c_unlock();
 }
 
 static void build_path(char* out, size_t out_sz, const char* name)

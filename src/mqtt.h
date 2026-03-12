@@ -1,13 +1,13 @@
 #pragma once
 
 #include <Arduino.h>
-#include <AsyncMqttClient.h>
+// AsyncMqttClient ELTÁVOLÍTVA - stub implementáció, MQTT késöbbi fejlesztés
 #include "state.h"
 
 struct DeviceConfig; // forward decl
 
 // Init + enable/disable
-void mqtt_begin(AsyncMqttClient* client, const DeviceConfig& cfg);
+void mqtt_begin(const DeviceConfig& cfg);
 void mqtt_enable(bool enabled);
 void mqtt_loop();
 

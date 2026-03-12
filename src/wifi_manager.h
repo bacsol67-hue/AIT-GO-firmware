@@ -34,6 +34,7 @@ void wifi_loop(const DeviceConfig& cfg);
 // Power-save helper: hard disable/enable WiFi manager (stops scans + turns radio off).
 // When re-enabled, it will (re)start connection attempts using the provided config.
 void wifi_set_enabled(bool enabled, const DeviceConfig& cfg);
+void wifi_set_training_mode(bool training);  // tréning közben scan/reconnect szünetel (driver él)
 bool wifi_is_enabled();
 
 // Státusz lekérés

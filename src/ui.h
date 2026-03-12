@@ -25,6 +25,8 @@ void ui_set_fs_ready(bool ready);
 
 // Fő státusz
 void ui_set_state(UiState st);
+// Thread-safe request: applies on next ui_loop() tick (safe to call from web handlers)
+void ui_request_state(UiState st);
 
 // Idő/dátum
 void ui_update_time(const String& hhmm, const String& ymd);
@@ -66,3 +68,6 @@ void ui_training_update_remaining_minutes(int remainingMinutes);
 // Tréning overlay kikapcsolása, visszaállás normál óra/dátum nézetre
 void ui_training_stop();
 void ui_set_firmware_version(const String& fw);
+
+// Azonnali PAUSE ikon rajzolás (protocol_handle_play()-ból, prompt előtt hívandó)
+void ui_force_pause_icon();

@@ -1,5 +1,6 @@
 // wifi_manager.cpp
 #include "wifi_manager.h"
+#include "runtime_state.h"
 #include <WiFi.h>
 #include <ESPmDNS.h>
 #include <cstring>
@@ -8,11 +9,16 @@ static bool g_mdns_started = false;
 
 static WifiStatus    g_ws;
 static bool          g_enabled          = true;
+static bool          g_training_mode    = false;  // tréning: scan/reconnect szünetel
 static unsigned long g_attemptStartMs   = 0;
 static unsigned long g_lastScanMs       = 0;
 static bool          g_connecting       = false;
 static bool          g_prev_connected = false;
 static String        g_prev_ip;
+
+static inline void publish_runtime_wifi() {
+  rt_set_wifi(&g_ws);
+}
 
 static String        g_target_ssid;
 static String        g_target_pass;
@@ -75,6 +81,8 @@ static void begin_connect() {
         g_ws.ip           = "";
         g_ws.rssi_dbm     = 0;
 
+        publish_runtime_wifi();
+
         g_connecting      = false;
         Serial.println("[WIFI] Nincs ismert hálózat. WiFi OFF.");
         return;
@@ -92,6 +100,8 @@ static void begin_connect() {
     g_ws.ip        = "";
     g_ws.rssi_dbm  = 0;
 
+    publish_runtime_wifi();
+
     Serial.printf("[WIFI] Csatlakozás indult SSID='%s' role=%d ...\n",
                   g_target_ssid.c_str(), (int)g_target_role);
 }
@@ -104,7 +114,11 @@ static void update_ws_runtime(const DeviceConfig& cfg) {
         g_ws.ip        = WiFi.localIP().toString();
         g_ws.rssi_dbm  = WiFi.RSSI();
 
-        // Log once on connect / IP change (helps web UI access)
+        
+        // Connection established -> stop "connecting" timeout logic
+        g_connecting = false;
+        g_attemptStartMs = millis();
+// Log once on connect / IP change (helps web UI access)
         if (!g_prev_connected || g_prev_ip != g_ws.ip) {
             Serial.printf("[WIFI] Connected: SSID='%s' IP=%s RSSI=%d dBm\n",
                           g_ws.ssid.c_str(), g_ws.ip.c_str(), g_ws.rssi_dbm);
@@ -112,7 +126,7 @@ static void update_ws_runtime(const DeviceConfig& cfg) {
             g_prev_ip = g_ws.ip;
             // mDNS: aitgo.local
             if (!g_mdns_started) {
-                // Hostname is "aitgo" -> http://aitgo.local
+                // Set hostname before mDNS (safe here: WiFi already connected)
                 WiFi.setHostname("aitgo");
                 if (MDNS.begin("aitgo")) {
                     MDNS.addService("http", "tcp", 80);
@@ -138,6 +152,9 @@ static void update_ws_runtime(const DeviceConfig& cfg) {
         g_ws.rssi_dbm  = 0;
         // role marad, amíg esetleg OFFLINE-ba nem tesszük timeout után
     }
+
+    // Runtime state snapshot (single source of truth later)
+    publish_runtime_wifi();
 }
 
 // PUBLIC API
@@ -163,36 +180,32 @@ void wifi_loop(const DeviceConfig& cfg) {
     if (!g_enabled) {
         return;
     }
+    if (g_training_mode) return;  // tréning közben WiFi driver él, scan/reconnect szünetel
+
     unsigned long now = millis();
 
-    // Futó státusz frissítése
+    // Futó státusz frissítése (WiFi.status(), IP, RSSI, role, runtime_state publish)
     update_ws_runtime(cfg);
 
-    // Ha CLIENT hálón vagyunk, időnként nézzük meg, megjelent-e a tréner.
-    if (g_ws.connected && g_ws.role == NETWORK_ROLE_CLIENT) {
-        if (now - g_lastScanMs > RESCAN_MS) {
-            g_lastScanMs = now;
-            choose_target(cfg);
-
-            // ha most már látjuk a tréner hálót, azonnal váltunk rá
-            if (g_ws.trainer_visible && (g_ws.ssid != cfg.trainer_ssid)) {
-                Serial.println("[WIFI] Tréner hálózat elérhető -> átállás tréner SSID-re.");
-                WiFi.disconnect(true, true);
-                g_target_ssid  = cfg.trainer_ssid;
-                g_target_pass  = cfg.trainer_pass;
-                g_target_role  = NETWORK_ROLE_TRAINER;
-                begin_connect();
-                return;
-            }
+    // --- ÚJ: ha eddig csatlakozva voltunk és most leestünk,
+    // indítsunk azonnali újrapróbát (ne várjunk 30 mp-et)
+    static bool s_was_connected = false;
+    if (g_ws.connected) {
+        s_was_connected = true;
+        return; // FONTOS: csatlakozva NEM scan-elünk, NEM váltunk
+    } else {
+        if (s_was_connected) {
+            s_was_connected = false;
+            g_lastScanMs = 0; // következő blokk azonnal fusson
         }
     }
 
     // Ha nem vagyunk csatlakozva, de épp próbálkozunk → timeout védelem
-    if (!g_ws.connected && g_connecting) {
+    if (g_connecting) {
         if (now - g_attemptStartMs > WIFI_TIMEOUT_MS) {
-            Serial.println("[WIFI] Csatlakozás timeout -> WiFi OFF (OFFLINE mód).");
+            // Ne kapcsold ki teljesen a WiFi-t, csak dobd és később újrapróba
+            Serial.println("[WIFI] Csatlakozás timeout -> retry (WiFi stays ON).");
             WiFi.disconnect(true, true);
-            WiFi.mode(WIFI_OFF);
 
             g_ws.role      = NETWORK_ROLE_OFFLINE;
             g_ws.connected = false;
@@ -205,15 +218,17 @@ void wifi_loop(const DeviceConfig& cfg) {
         return;
     }
 
-    // Ha OFFLINE-ban vagyunk (nincs kapcsolat, nem connecting),
-    // időnként próbáljuk újra.
-    if (!g_ws.connected && !g_connecting) {
-        if (now - g_lastScanMs > RESCAN_MS) {
-            g_lastScanMs = now;
-            choose_target(cfg);
-            begin_connect();
-        }
+    // OFFLINE (nincs kapcsolat, nem connecting) → időnként scan + connect
+    if (now - g_lastScanMs > RESCAN_MS) {
+        g_lastScanMs = now;
+        choose_target(cfg);   // TRAINER > CLIENT > OFFLINE
+        begin_connect();      // a választott célra csatlakozik
     }
+}
+
+void wifi_set_training_mode(bool training) {
+    g_training_mode = training;
+    Serial.printf("[WIFI] training_mode=%s\n", training ? "ON (scan szünetel)" : "OFF (scan folytatódik)");
 }
 
 void wifi_set_enabled(bool enabled, const DeviceConfig& cfg) {
@@ -245,6 +260,8 @@ void wifi_set_enabled(bool enabled, const DeviceConfig& cfg) {
         g_ws.client_visible  = false;
 
         Serial.println("[WIFI] Disabled by power-save -> WiFi OFF.");
+
+        publish_runtime_wifi();
     }
 }
 

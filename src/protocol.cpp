@@ -1,4 +1,5 @@
 #include "protocol.h"
+#include "wifi_manager.h"
 #include "ui.h"
 #include "state.h"
 #include "audio.h"
@@ -14,6 +15,7 @@
 static bool   g_pending_vol_dirty = false;
 static String g_pending_vol_client_id;
 static int16_t g_pending_vol_off_x10 = 0;
+static uint32_t g_pending_vol_last_change_ms = 0;
 
 
 static int seconds_until_tomorrow_local(time_t now);
@@ -42,6 +44,7 @@ static float  g_last_vol_db_r = NAN;
 
 
 static uint32_t  g_pause_started_ms  = 0;
+static bool      g_user_paused        = false;  // szándékos user pause -> auto-resume tiltva
 static uint32_t  g_pause_accum_ms    = 0; // összesített pause idő (ms)
 
 static std::vector<String> g_music_files;
@@ -187,7 +190,7 @@ ProtoStartGate protocol_check_start_gate(int* out_wait_sec, int* out_next_block)
 
   // Fejhallgató kell (vezetékes jack) – csak akkor döntő, ha egyébként indítható lenne.
   // Így várakozás (3 óra / holnap) közben a nagy visszaszámláló nem ugrik vissza 30:00-ra.
-  if (!audio_headphone_inserted()) return PROTO_GATE_NO_HEADPHONE;
+  if (!audio_headphone_cached()) return PROTO_GATE_NO_HEADPHONE;  // cache: no Wire1 from loop()
 
   return PROTO_GATE_OK;
 }
@@ -310,8 +313,8 @@ static void apply_session_audio_from_plan(const AitClient& client, const Trainin
   const Session& s = client.sessions[idx];
 
   // Notch szűrők (DSP később; jelenleg az audio modul csak tárolja az állapotot)
-  bool filters[6];
-  for (int i = 0; i < 6; ++i) filters[i] = s.f[i];
+  bool filters[7];
+  for (int i = 0; i < 7; ++i) filters[i] = s.f[i];
   audio_set_notch_filters(filters);
 
   // dB célérték + globális offset (log.volume_offset_db_x10)
@@ -371,11 +374,52 @@ void protocol_loop() {
   uint32_t now_ms      = millis();
 
   // Biztonsági szabály: ha lejátszás közben kihúzzák a fejhallgatót,
-  // azonnal PAUSE módba váltunk (zene megáll + idő megáll).
-  if (g_proto_state == STATE_PLAYING && !audio_headphone_inserted()) {
-    audio_pause_playback();
-    g_pause_started_ms = now_ms;
-    g_proto_state      = STATE_PAUSED;
+  // PAUSE módba váltunk – de csak ha a cached érték FOLYAMATOSAN false marad
+  // legalább 1500ms-ig. Az I2C vonalzaj miatt rövid false "villantások" jönnek
+  // (0x81, 0xBF stb. -> cached=false), ezeket időalapú debounce szűri ki.
+  if (g_proto_state == STATE_PLAYING) {
+    static uint32_t s_hp_false_since_ms = 0;
+    if (!audio_headphone_cached()) {
+      if (s_hp_false_since_ms == 0) s_hp_false_since_ms = now_ms;  // első false
+      if (now_ms - s_hp_false_since_ms >= 1500) {  // 1.5s folyamatos false -> valódi kihúzás
+        s_hp_false_since_ms = 0;
+        audio_pause_playback();
+        g_user_paused      = false;  // fejhallgató kihúzás -> auto-pause, auto-resume engedélyezett
+        g_pause_started_ms = now_ms;
+        g_proto_state      = STATE_PAUSED;
+      }
+    } else {
+      s_hp_false_since_ms = 0;  // true olvasat -> nem volt/nincs kihúzás
+    }
+  }
+
+  // Auto-resume: ha fejhallgató visszacsatlakozott miközben PAUSED állapotban voltunk
+  // az átmeneti I2C hiba miatt (hp_false_count debounce által nem lett volna szabad megállni,
+  // de ha mégis: ha a felhasználó nem szándékosan pausolt, automatikusan folytatjuk).
+  if (g_proto_state == STATE_PAUSED && g_session_active && !g_user_paused) {
+    // g_user_paused=true esetén a felhasználó szándékosan pausolt -> auto-resume tiltva.
+    // Csak fejhallgató kihúzás miatti (automatikus) pause esetén fut le ez a blokk.
+    static bool s_auto_resume_armed = false;
+    if (audio_headphone_cached()) {
+      if (!s_auto_resume_armed) {
+        s_auto_resume_armed = true;
+      }
+      // Ha a PAUSE nem felhasználói akció volt (g_pause_started_ms nagyon friss),
+      // és a fejhallgató most true -> auto-resume.
+      if (s_auto_resume_armed && (now_ms - g_pause_started_ms) < 8000UL
+          && !audio_is_playing()) {
+        s_auto_resume_armed = false;
+        audio_resume_playback();
+        if (g_pause_started_ms != 0) {
+          g_pause_accum_ms += (now_ms - g_pause_started_ms);
+          g_pause_started_ms = 0;
+        }
+        g_proto_state = STATE_PLAYING;
+        Serial.println("[PROTO] Auto-resume: fejhallgató visszacsatlakozott (I2C glitch recovery)");
+      }
+    } else {
+      s_auto_resume_armed = false;
+    }
   }
 
   uint32_t elapsed_sec = protocol_get_elapsed_sec(now_ms);
@@ -465,11 +509,20 @@ void protocol_loop() {
       else if (b % 2 == 1) wav = "/prompts/first_hearing_done_hu.wav";
       else wav = "/prompts/today_done_hu.wav";
 
-      // Adjunk egy picit időt a fejhallgatós I2S/codec leállásnak.
-      delay(50);
+      // I2S0 driver felszabadítása: M5.Speaker ugyanazt az I2S0-t használja mint az audioTask.
+      // Ha g_i2s még létezik (audioTask nem törölte), M5.Speaker.begin() "platform failed" hibát ad.
+      audio_release_output();
+      delay(150);  // audioTask CMD_RELEASE feldolgozásához idő (queue + task yield)
+
       proto_log(String("Zaro prompt (SPEAKER): ") + wav);
       (void)prompt_play_wav_from_sd(wav);
     }
+
+    // Module-Audio kikapcsolás: záró prompt után ES8388 + BUS 5V le (energiatakarékos)
+    audio_module_power_down();
+
+    Serial.println("[PROTO] WiFi ON - tréning befejezve");
+    wifi_set_training_mode(false);
 
     g_session_active = false;
     g_proto_state    = STATE_IDLE;
@@ -551,10 +604,36 @@ void protocol_handle_play() {
     return;
   }
 
+  // === KALIBRÁCIÓ KÖTELEZŐ ===
+  // Tréning nem indítható érvényes kalibrációs görbe nélkül,
+  // mert a dB->% konverzió nélkül a fejhallgató hangereje ismeretlen.
+  if (!state_calibration_ready()) {
+    Serial.println("[PROTO] ABORT: nincs kalibrációs görbe -> tréning nem indítható!");
+    protocol_apply_state("Kalibralj elobb! (Fejhallgato lap)", 0);
+    return;
+  }
+
   // 1) Nyitó prompt a beépített hangszórón.
   // A prompt lejátszó a speaker erősítőt bekapcsolja, majd a lejátszás végén lekapcsolja,
   // így a zene közben a hangszóró néma marad (ne sisteregjen).
+  // Module-Audio bekapcsolás: nyitó prompt előtt ES8388 + BUS 5V aktív
+  // Ez egyben frissíti a fejhallgató cache-t (audio_headphone_inserted() hívás).
+  audio_module_power_up();
+
+  // Fejhallgató friss ellenőrzés power_up után (cache most frissült)
+  if (!audio_headphone_cached()) {
+    Serial.println("[PROTO] Nincs fejhallgató power_up után -> abort");
+    audio_module_power_down();
+    protocol_apply_state("Nincs vezetekes fejhallgato!", 0);
+    return;
+  }
+
   {
+    // ES8388 DAC némítása: M5.Speaker.begin() I2S újrakonfiguráció közben
+    // garbage minták kerülnének a fejhallgatóba (sistergés). A zene indításakor
+    // a route automatikusan visszaáll (HEADPHONE/SPEAKER a HP állapottól függően).
+    audio_set_dac_output(AUDIO_DAC_OUT_NONE);
+
     const char* p = "/prompts/training_start_hu.wav";
     Serial.printf("[PROMPT] Lejátszás (SPEAKER): %s\n", p);
     if (!prompt_play_wav_from_sd(p)) {
@@ -586,6 +665,11 @@ void protocol_handle_play() {
   g_session_start_ms  = millis();
   g_proto_state       = STATE_PLAYING;
 
+  // WiFi.mode(WIFI_OFF) eltávolítva: a WiFi driver teardown összetöri a wifi_manager scan loopját.
+  // A wifi_manager-t kell szüneteltetni tréning alatt (lásd wifi_manager.cpp g_wifi_paused flag).
+  Serial.println("[PROTO] WiFi OFF - tréning módban");
+  wifi_set_training_mode(true);
+
   
   g_pause_started_ms = 0;
   g_pause_accum_ms   = 0;
@@ -611,7 +695,8 @@ void protocol_handle_pause() {
     while (!audio_is_paused() && (millis() - t0) < WAIT_AUDIO_PAUSE_MS) {
       delay(5);
     }
-    g_proto_state = STATE_PAUSED;
+    g_user_paused      = true;   // szándékos pause -> auto-resume tiltva
+    g_proto_state      = STATE_PAUSED;
     g_pause_started_ms = now_ms;
     protocol_apply_state(String(g_session_block_num) + ". trening szunet", remaining);
     return;
@@ -620,6 +705,7 @@ void protocol_handle_pause() {
   if (g_proto_state == STATE_PAUSED) {
     proto_log("RESUME: zene folytatas");
     audio_resume_playback();
+    g_user_paused = false;  // felhasználó manuálisan folytatja
     g_proto_state = STATE_PLAYING;
     // Pause idő összesítése: a blokk ideje pause alatt nem fogy.
     if (g_pause_started_ms != 0 && now_ms >= g_pause_started_ms) {
@@ -754,6 +840,7 @@ void protocol_set_master_volume_40(uint8_t v40) {
     g_pending_vol_dirty = true;
     g_pending_vol_client_id = client.id;
     g_pending_vol_off_x10 = (int16_t)new_off_x10;
+    g_pending_vol_last_change_ms = millis();
 
 
   // Azonnali érvényesítés
@@ -788,8 +875,15 @@ static int seconds_until_tomorrow_local(time_t now) {
 
 
 
-void protocol_commit_pending_volume() {
+void protocol_commit_pending_volume(bool force) {
   if (!g_pending_vol_dirty) return;
+
+  // Debounce flash writes: csak akkor mentsük, ha a felhasználó már nem tekeri
+  // aktívan a hangerőt. (Flash írás + WiFi + SD + audio együtt könnyen instabil.)
+  const uint32_t now = millis();
+  if (!force && (uint32_t)(now - g_pending_vol_last_change_ms) < 3000) {
+    return;
+  }
 
   // load current log (or defaults) and persist the last requested offset once
   TrainingLog log;

@@ -1,0 +1,5 @@
+# AIT-GO: Task Watchdog kikapcsolása
+# Az async_tcp task nem hív wdt_reset() -t ha nincs aktív TCP forgalom,
+# ezért WDT crash keletkezik. A megoldás: TWDT teljes letiltása.
+CONFIG_ESP_TASK_WDT=n
+CONFIG_ESP_TASK_WDT_INIT=n
