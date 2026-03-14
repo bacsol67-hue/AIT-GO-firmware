@@ -1,257 +1,198 @@
-// wifi_manager.cpp
 #include "wifi_manager.h"
 #include <WiFi.h>
-#include <ESPmDNS.h>
-#include <cstring>
 
-static bool g_mdns_started = false;
+static const char* DEMO_SSID = "Telekom-weQ9hj";
+static const char* DEMO_PASS = "";
 
-static WifiStatus    g_ws;
-static bool          g_enabled          = true;
-static unsigned long g_attemptStartMs   = 0;
-static unsigned long g_lastScanMs       = 0;
-static bool          g_connecting       = false;
-static bool          g_prev_connected = false;
-static String        g_prev_ip;
+enum WifiState {
+  WIFI_IDLE,
+  WIFI_CONNECTING,
+  WIFI_CONNECTED,
+  WIFI_RETRY_WAIT,
+  WIFI_AP_FALLBACK
+};
 
-static String        g_target_ssid;
-static String        g_target_pass;
-static NetworkRole   g_target_role      = NETWORK_ROLE_OFFLINE;
+static WifiState state = WIFI_IDLE;
 
-static const unsigned long WIFI_TIMEOUT_MS = 120000UL; // 2 perc
-static const unsigned long RESCAN_MS       = 30000UL;  // 30 mp
+static uint32_t connectStart = 0;
+static uint32_t retryStart = 0;
+static int retryCount = 0;
+static bool s_enabled = true;
 
-// Hálózatok szkennelése, cél kiválasztása (TRAINER > CLIENT > OFFLINE)
-static void choose_target(const DeviceConfig& cfg) {
-    g_ws.trainer_visible = false;
-    g_ws.client_visible  = false;
+void wifi_start_sta()
+{
+  Serial.println("[WIFI] start STA");
 
-    WiFi.mode(WIFI_STA);
+  WiFi.disconnect(true, true);
+  delay(300);
+
+  WiFi.mode(WIFI_STA);
+  WiFi.setSleep(false);
+
+  WiFi.begin(DEMO_SSID, DEMO_PASS);
+
+  connectStart = millis();
+  state = WIFI_CONNECTING;
+
+  Serial.printf("[WIFI] Connect start SSID='%s'\n", DEMO_SSID);
+}
+
+void wifi_start_ap()
+{
+  Serial.println("[WIFI] AP FALLBACK");
+
+  WiFi.disconnect(true, true);
+  delay(200);
+
+  WiFi.mode(WIFI_AP);
+
+  uint64_t mac = ESP.getEfuseMac();
+  uint16_t id = (uint16_t)(mac & 0xFFFF);
+
+  char ssid[32];
+  snprintf(ssid, sizeof(ssid), "AIT-GO-%04X", id);
+
+  const char* pass = "Trainer2026!";
+
+  bool ok = WiFi.softAP(ssid, pass);
+
+  IPAddress ip = WiFi.softAPIP();
+
+  Serial.printf("[WIFI] AP started: SSID='%s' PASS='%s' OK=%s IP=%s\n",
+                ssid,
+                pass,
+                ok ? "YES" : "NO",
+                ip.toString().c_str());
+
+  state = WIFI_AP_FALLBACK;
+}
+
+void wifi_begin(const DeviceConfig& cfg)
+{
+  (void)cfg;
+  Serial.println("[WIFI] wifi_begin()");
+  retryCount = 0;
+
+  if (!s_enabled) {
     WiFi.disconnect(true, true);
-    delay(100);
+    WiFi.mode(WIFI_OFF);
+    state = WIFI_IDLE;
+    return;
+  }
 
-    int n = WiFi.scanNetworks(/*async=*/false, /*show_hidden=*/true);
-    for (int i = 0; i < n; ++i) {
-        String ssid = WiFi.SSID(i);
-        if (ssid == cfg.trainer_ssid) {
-            g_ws.trainer_visible = true;
-        }
-        if (ssid == cfg.client_ssid) {
-            g_ws.client_visible = true;
-        }
-    }
-    WiFi.scanDelete();
-
-    if (g_ws.trainer_visible && cfg.trainer_ssid.length()) {
-        g_target_ssid  = cfg.trainer_ssid;
-        g_target_pass  = cfg.trainer_pass;
-        g_target_role  = NETWORK_ROLE_TRAINER;
-    } else if (g_ws.client_visible && cfg.client_ssid.length()) {
-        g_target_ssid  = cfg.client_ssid;
-        g_target_pass  = cfg.client_pass;
-        g_target_role  = NETWORK_ROLE_CLIENT;
-    } else {
-        g_target_ssid  = "";
-        g_target_pass  = "";
-        g_target_role  = NETWORK_ROLE_OFFLINE;
-    }
-
-    Serial.printf("[WIFI] Scan -> trainer:%s client:%s -> target:%s role:%d\n",
-                  g_ws.trainer_visible ? "yes" : "no",
-                  g_ws.client_visible  ? "yes" : "no",
-                  g_target_ssid.c_str(),
-                  (int)g_target_role);
+  wifi_start_ap();
 }
 
-// Elindítjuk a kapcsolódást, vagy lekapcsoljuk a WiFi-t OFFLINE módra
-static void begin_connect() {
-    if (g_target_role == NETWORK_ROLE_OFFLINE || g_target_ssid.length() == 0) {
-        WiFi.disconnect(true, true);
-        WiFi.mode(WIFI_OFF);
+void wifi_loop(const DeviceConfig& cfg)
+{
+  (void)cfg;
 
-        g_ws.role         = NETWORK_ROLE_OFFLINE;
-        g_ws.connected    = false;
-        g_ws.ssid         = "";
-        g_ws.ip           = "";
-        g_ws.rssi_dbm     = 0;
+  if (!s_enabled) return;
 
-        g_connecting      = false;
-        Serial.println("[WIFI] Nincs ismert hálózat. WiFi OFF.");
+  switch (state)
+  {
+    case WIFI_CONNECTING:
+
+      if (WiFi.status() == WL_CONNECTED)
+      {
+        Serial.printf("[WIFI] Connected: SSID='%s' IP=%s RSSI=%d\n",
+          WiFi.SSID().c_str(),
+          WiFi.localIP().toString().c_str(),
+          WiFi.RSSI());
+
+        state = WIFI_CONNECTED;
         return;
-    }
+      }
 
-    WiFi.mode(WIFI_STA);
-    WiFi.begin(g_target_ssid.c_str(), g_target_pass.c_str());
+      if (millis() - connectStart > 12000)
+      {
+        Serial.println("[WIFI] Connect timeout");
 
-    g_attemptStartMs = millis();
-    g_connecting     = true;
+        retryCount++;
 
-    g_ws.role      = g_target_role; // optimista, míg tényleg fel nem jön
-    g_ws.connected = false;
-    g_ws.ssid      = g_target_ssid;
-    g_ws.ip        = "";
-    g_ws.rssi_dbm  = 0;
-
-    Serial.printf("[WIFI] Csatlakozás indult SSID='%s' role=%d ...\n",
-                  g_target_ssid.c_str(), (int)g_target_role);
-}
-
-// Frissítjük az aktuális WiFi státuszt
-static void update_ws_runtime(const DeviceConfig& cfg) {
-    if (WiFi.status() == WL_CONNECTED) {
-        g_ws.connected = true;
-        g_ws.ssid      = WiFi.SSID();
-        g_ws.ip        = WiFi.localIP().toString();
-        g_ws.rssi_dbm  = WiFi.RSSI();
-
-        // Log once on connect / IP change (helps web UI access)
-        if (!g_prev_connected || g_prev_ip != g_ws.ip) {
-            Serial.printf("[WIFI] Connected: SSID='%s' IP=%s RSSI=%d dBm\n",
-                          g_ws.ssid.c_str(), g_ws.ip.c_str(), g_ws.rssi_dbm);
-            g_prev_connected = true;
-            g_prev_ip = g_ws.ip;
-            // mDNS: aitgo.local
-            if (!g_mdns_started) {
-                // Hostname is "aitgo" -> http://aitgo.local
-                WiFi.setHostname("aitgo");
-                if (MDNS.begin("aitgo")) {
-                    MDNS.addService("http", "tcp", 80);
-                    Serial.println("[MDNS] aitgo.local OK");
-                    g_mdns_started = true;
-                } else {
-                    Serial.println("[MDNS] MDNS.begin failed");
-                }
-            }
+        if (retryCount >= 3)
+        {
+          wifi_start_ap();
+          return;
         }
 
-        if (g_ws.ssid == cfg.trainer_ssid) {
-            g_ws.role = NETWORK_ROLE_TRAINER;
-        } else if (g_ws.ssid == cfg.client_ssid) {
-            g_ws.role = NETWORK_ROLE_CLIENT;
-        } else {
-            g_ws.role = NETWORK_ROLE_OFFLINE; // fallback
-        }
-    } else {
-        g_ws.connected = false;
-        g_ws.ip        = "";
-        g_prev_connected = false;
-        g_ws.rssi_dbm  = 0;
-        // role marad, amíg esetleg OFFLINE-ba nem tesszük timeout után
-    }
+        retryStart = millis();
+        state = WIFI_RETRY_WAIT;
+      }
+
+      break;
+
+    case WIFI_RETRY_WAIT:
+
+      if (millis() - retryStart > 15000)
+      {
+        Serial.println("[WIFI] Retry connect");
+        wifi_start_sta();
+      }
+
+      break;
+
+    case WIFI_CONNECTED:
+      break;
+
+    case WIFI_AP_FALLBACK:
+      break;
+
+    default:
+      break;
+  }
 }
 
-// PUBLIC API
-void wifi_begin(const DeviceConfig& cfg) {
-    g_enabled            = true;
-    g_ws.role            = NETWORK_ROLE_OFFLINE;
-    g_ws.trainer_visible = false;
-    g_ws.client_visible  = false;
-    g_ws.connected       = false;
-    g_ws.ssid            = "";
-    g_ws.ip              = "";
-    g_ws.rssi_dbm        = 0;
-
-    Serial.println("[WIFI] wifi_begin()");
-
-    choose_target(cfg);
-    begin_connect();
-
-    g_lastScanMs = millis();
+bool wifi_is_enabled()
+{
+  return s_enabled;
 }
 
-void wifi_loop(const DeviceConfig& cfg) {
-    if (!g_enabled) {
-        return;
-    }
-    unsigned long now = millis();
+void wifi_set_enabled(bool enabled, const DeviceConfig& cfg)
+{
+  (void)cfg;
 
-    // Futó státusz frissítése
-    update_ws_runtime(cfg);
+  // Ha nincs változás, ne csináljon semmit.
+  if (s_enabled == enabled) {
+    return;
+  }
 
-    // Ha CLIENT hálón vagyunk, időnként nézzük meg, megjelent-e a tréner.
-    if (g_ws.connected && g_ws.role == NETWORK_ROLE_CLIENT) {
-        if (now - g_lastScanMs > RESCAN_MS) {
-            g_lastScanMs = now;
-            choose_target(cfg);
+  s_enabled = enabled;
 
-            // ha most már látjuk a tréner hálót, azonnal váltunk rá
-            if (g_ws.trainer_visible && (g_ws.ssid != cfg.trainer_ssid)) {
-                Serial.println("[WIFI] Tréner hálózat elérhető -> átállás tréner SSID-re.");
-                WiFi.disconnect(true, true);
-                g_target_ssid  = cfg.trainer_ssid;
-                g_target_pass  = cfg.trainer_pass;
-                g_target_role  = NETWORK_ROLE_TRAINER;
-                begin_connect();
-                return;
-            }
-        }
-    }
+  if (!s_enabled) {
+    Serial.println("[WIFI] disabled");
+    WiFi.disconnect(true, true);
+    WiFi.mode(WIFI_OFF);
+    state = WIFI_IDLE;
+    return;
+  }
 
-    // Ha nem vagyunk csatlakozva, de épp próbálkozunk → timeout védelem
-    if (!g_ws.connected && g_connecting) {
-        if (now - g_attemptStartMs > WIFI_TIMEOUT_MS) {
-            Serial.println("[WIFI] Csatlakozás timeout -> WiFi OFF (OFFLINE mód).");
-            WiFi.disconnect(true, true);
-            WiFi.mode(WIFI_OFF);
-
-            g_ws.role      = NETWORK_ROLE_OFFLINE;
-            g_ws.connected = false;
-            g_ws.ssid      = "";
-            g_ws.ip        = "";
-            g_ws.rssi_dbm  = 0;
-
-            g_connecting = false;
-        }
-        return;
-    }
-
-    // Ha OFFLINE-ban vagyunk (nincs kapcsolat, nem connecting),
-    // időnként próbáljuk újra.
-    if (!g_ws.connected && !g_connecting) {
-        if (now - g_lastScanMs > RESCAN_MS) {
-            g_lastScanMs = now;
-            choose_target(cfg);
-            begin_connect();
-        }
-    }
+  Serial.println("[WIFI] enabled");
+  retryCount = 0;
+  wifi_start_ap();
 }
 
-void wifi_set_enabled(bool enabled, const DeviceConfig& cfg) {
-    if (enabled) {
-        if (!g_enabled) {
-            Serial.println("[WIFI] Enabled by power-save -> reconnect");
-            g_enabled = true;
-            wifi_begin(cfg);
-        }
-        return;
-    }
+WifiStatus wifi_get_status()
+{
+  WifiStatus st{};
 
-    if (g_enabled) {
-        g_enabled = false;
-        WiFi.disconnect(true, true);
-        WiFi.mode(WIFI_OFF);
+  if (state == WIFI_AP_FALLBACK) {
+    st.role = NETWORK_ROLE_TRAINER;
+    st.trainer_visible = true;
+    st.client_visible = false;
+    st.connected = true;
+    st.ssid = WiFi.softAPSSID();
+    st.ip = WiFi.softAPIP().toString();
+    st.rssi_dbm = 0;
+    return st;
+  }
 
-        g_target_ssid = "";
-        g_target_pass = "";
-        g_target_role = NETWORK_ROLE_OFFLINE;
-        g_connecting  = false;
-
-        g_ws.role         = NETWORK_ROLE_OFFLINE;
-        g_ws.connected    = false;
-        g_ws.ssid         = "";
-        g_ws.ip           = "";
-        g_ws.rssi_dbm     = 0;
-        g_ws.trainer_visible = false;
-        g_ws.client_visible  = false;
-
-        Serial.println("[WIFI] Disabled by power-save -> WiFi OFF.");
-    }
-}
-
-bool wifi_is_enabled() {
-    return g_enabled;
-}
-
-WifiStatus wifi_get_status() {
-    return g_ws;
+  st.role = NETWORK_ROLE_TRAINER;
+  st.trainer_visible = true;
+  st.client_visible = false;
+  st.connected = (WiFi.status() == WL_CONNECTED);
+  st.ssid = st.connected ? WiFi.SSID() : String("");
+  st.ip = st.connected ? WiFi.localIP().toString() : String("");
+  st.rssi_dbm = st.connected ? WiFi.RSSI() : 0;
+  return st;
 }

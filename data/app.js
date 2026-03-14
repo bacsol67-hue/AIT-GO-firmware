@@ -698,17 +698,6 @@ function renderPage(pageId, navElement = null) {
     isFormDirty = false;
   }
 
-  // Ha a kalibrációs oldalról lépünk el, leállítjuk a tesztlejátszást
-  if (leavingPage === 'calibration') {
-    try {
-      if (typeof stopTestPlayback === 'function') {
-        stopTestPlayback();
-      } else {
-        fetch('/api/stop').catch(() => {});
-      }
-    } catch (_) {}
-  }
-
   if (navElement) {
     currentPage = pageId;
     document.querySelectorAll('aside a').forEach(el => el.classList.remove('active'));
@@ -1413,6 +1402,7 @@ function renderCalibrationPage() {
   `;
 
   // kalibrációs lépések kirajzolása (ha van már betöltött görbe, azt mutatja)
+  // FONTOS: ez csak UI-rajzolás, nem küld hangerőparancsot az eszköznek.
   renderCalibWorkspace();
 
   // teszt csúszka és számmező összekötése
@@ -1559,8 +1549,9 @@ function renderCalibWorkspace() {
   if (currentCalibStepIndex < CALIB_STEPS.length) {
     const currentPercent = CALIB_STEPS[currentCalibStepIndex];
 
-    // aktuális lépés hangerő beállítása
-    setOutputVolume(currentPercent);
+    // FONTOS DEMO FIX:
+    // A kalibrációs oldal megnyitásakor NEM küldünk automatikusan hangerőparancsot.
+    // A hangerő csak a "Kalibráció indítása" gombra, illetve a "Rögzít" lépésváltáskor változhat.
 
     workspace.innerHTML = `
       <div class="grid">

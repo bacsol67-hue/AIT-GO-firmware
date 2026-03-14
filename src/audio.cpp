@@ -29,7 +29,7 @@ static inline float softclip_approx(float x) {
 #include "freertos/FreeRTOS.h"
 #include "freertos/queue.h"
 #include "freertos/semphr.h"
-
+static volatile bool g_music_playback_active = false;
 // A queue-t a main.cpp hozza létre.
 extern QueueHandle_t audioCommandQueue;
 
@@ -653,6 +653,8 @@ static void start_playback_internal(const char* path)
   } else {
     apply_dac_output(AUDIO_DAC_OUT_HEADPHONE);
   }
+    // Tréningzene állapotjelző
+  g_music_playback_active = (!path_is_prompts(path) && !path_is_testnoise(path));
 
   if (!SD.exists(path)) {
     Serial.printf("[AUDIO] Nem találom: %s\n", path);
@@ -671,6 +673,7 @@ static void start_playback_internal(const char* path)
     cleanup_decoder();
     apply_dac_output(AUDIO_DAC_OUT_NONE);
     return;
+    g_music_playback_active = false;
   }
 
   // fade-in: először 0 gain, majd pár lépésben fel
@@ -819,15 +822,33 @@ void audioTask(void* pv)
           break;
 
         case CMD_SET_VOLUME_PERCENT: {
-          uint8_t p = cmd.volume_percent;
-          if (p > 100) p = 100;
-          g_gain = percent_to_gain(p);
-          g_lr_mul_l = 1.0f;
-          g_lr_mul_r = 1.0f;
-          if (g_i2s) g_i2s->SetLRMul(g_lr_mul_l, g_lr_mul_r);
-          Serial.printf("[AUDIO] Requested volume: %u%% -> base_gain=%.4f (LR=1.00/1.00)\n", p, g_gain);
-          if (g_i2s && g_running && !g_paused) g_i2s->SetGain(g_gain);
-        } break;
+  uint8_t p = cmd.volume_percent;
+  if (p > 100) p = 100;
+
+  // DEMO-SAFE HARD GUARD:
+  // tréningzene alatt 0..5% teljes tiltás
+  if (g_music_playback_active && p <= 5) {
+    Serial.printf("[AUDIO] IGNORE volume %u%% while training music is active (%s)\n",
+                  p, g_now_path);
+    if (g_i2s) g_i2s->SetGain(g_gain);
+    break;
+  }
+
+  g_gain = percent_to_gain(p);
+  g_lr_mul_l = 1.0f;
+  g_lr_mul_r = 1.0f;
+
+  if (g_i2s) {
+    g_i2s->SetLRMul(g_lr_mul_l, g_lr_mul_r);
+  }
+
+  Serial.printf("[AUDIO] Requested volume: %u%% -> base_gain=%.4f (LR=1.00/1.00)\n",
+                p, g_gain);
+
+  if (g_i2s && g_running && !g_paused) {
+    g_i2s->SetGain(g_gain);
+  }
+} break;
 
         
         case CMD_SET_VOLUME_LR_PERCENT: {
@@ -879,26 +900,21 @@ case CMD_SET_NOTCH_FILTERS:
     // lejátszás loop
     if (g_running && g_dec) {
       if (!g_paused) {
-        if (g_dec->isRunning()) {
+                if (g_dec->isRunning()) {
           if (!g_dec->loop()) {
-            // Decoder loop failed (typical causes: transient SD read error). Do NOT let this fall through
-            // to a "natural end", otherwise the protocol advances to the next track.
-            Serial.printf("[AUDIO] Decoder loop() FALSE -> retry (%u) (%s)\n", (unsigned)g_retry_count, g_now_path);
+            // DEMO-SAFE PATCH:
+            // ugyanazon track újrapróbálása helyett kezeljük track-végként,
+            // hogy a protocol a következő zenére tudjon váltani.
+            Serial.printf("[AUDIO] Decoder loop() FALSE -> treat as track end (%s)\n", g_now_path);
             g_dec->stop();
             cleanup_decoder();
-
-            if (g_retry_count < 2 && g_now_path[0] != 0) {
-              g_retry_count++;
-              g_retry_pending = true;
-              g_retry_due_ms  = millis() + 400; // short backoff
-            } else {
-              // give up: signal ended so protocol can move on, but at least avoid looping forever
-              g_retry_count = 0;
-              apply_dac_output(AUDIO_DAC_OUT_NONE);
-              g_track_ended = true;
-            }
+            g_retry_count = 0;
+            g_retry_pending = false;
+            apply_dac_output(AUDIO_DAC_OUT_NONE);
+            g_track_ended = true;
           }
         } else {
+
           // natural end
           Serial.printf("[AUDIO] Track vége (%s)\n", g_now_path);
           g_retry_count = 0;
@@ -993,8 +1009,19 @@ uint8_t audio_get_dac_output()
 
 void audio_set_volume_percent(uint8_t percent)
 {
+  // DEMO-SAFE HARD GUARD:
+  // Ha tréningzene szól, 0..5% hangerőparancsot teljesen eldobjuk.
+  if (g_music_playback_active && percent <= 5) {
+    Serial.printf("[AUDIO] DROP volume %u%% while training music is active (%s)\n",
+                  percent, g_now_path);
+    return;
+  }
+
   if (!audioCommandQueue) return;
-  AudioCommand c; c.type = CMD_SET_VOLUME_PERCENT; c.volume_percent = percent;
+
+  AudioCommand c;
+  c.type = CMD_SET_VOLUME_PERCENT;
+  c.volume_percent = percent;
   xQueueSend(audioCommandQueue, &c, 0);
 }
 
@@ -1035,54 +1062,15 @@ bool audio_take_track_ended_event()
 // (Régi/eltérő FW esetén előfordulhat bitmező is, ezért van fallback.)
 bool audio_headphone_inserted()
 {
-  // Cache + hibatűrés: ha I2C hiba van, a legutóbbi ismert állapotot tartjuk.
-  uint32_t now = millis();
-  if (now - g_hp_cached_ms < HP_CACHE_MS) return g_hp_cached;
+  // DEMO-SAFE PATCH:
+  // Holnapi bemutatóra a jack detect I2C olvasást teljesen kikapcsoljuk,
+  // mert a periodikus reg0x20 olvasás hozzájárulhat az I2C Error 263 hibához.
+  // A demo alatt vezetékes fejhallgatóval használjuk, ezért fixen "bedugva"
+  // állapotot adunk vissza.
 
-  const uint8_t DEV = 0x33;
-  const uint8_t REG = 0x20;
-
-  bool ok = false;
-  uint8_t v = 0xFF;
-
-  // Többszöri próbálkozás: a busz néha transient hibát ad (263)
-  for (int attempt = 0; attempt < 3 && !ok; ++attempt) {
-    if (!i2c_lock(80)) {
-      // busz foglalt -> marad a cache
-      return g_hp_cached;
-    }
-    Wire.beginTransmission(DEV);
-    Wire.write(REG);
-    if (Wire.endTransmission(false) == 0) {
-      if (Wire.requestFrom((int)DEV, 1) == 1) {
-        v = Wire.read();
-        ok = true;
-      }
-    }
-    i2c_unlock();
-    if (!ok) delay(2);
-  }
-
-  if (ok) {
-    bool inserted = false;
-    if (v == 0x00 || v == 0x01) {
-      // M144 protocol
-      inserted = (v == 0x01);
-    } else {
-      // Fallback (legacy): bit7=0 -> inserted
-      inserted = ((v & 0x80) == 0);
-    }
-
-    static int s_last_raw = -1;
-    if ((int)v != s_last_raw) {
-      s_last_raw = (int)v;
-      Serial.printf("[AUDIO] HP DET: reg0x20=0x%02X -> inserted=%s\n", v, inserted ? "YES" : "NO");
-    }
-
-    g_hp_cached = inserted;
-    g_hp_cached_ms = now;
-  }
-  return g_hp_cached;
+  g_hp_cached = true;
+  g_hp_cached_ms = millis();
+  return true;
 }
 
 // -----------------------------------------------------------------------------
