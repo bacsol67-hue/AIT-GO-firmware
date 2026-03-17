@@ -511,7 +511,10 @@ void protocol_handle_play() {
     }
   }
 
+  // Explicit handoff from prompt_player.cpp (M5.Speaker) to music route.
+  delay(20);
   audio_set_dac_output(AUDIO_DAC_OUT_HEADPHONE);
+  delay(10);
 
   apply_session_audio_from_plan(client, log, nextBlock);
 
@@ -728,4 +731,4 @@ void protocol_commit_pending_volume() {
 // -> protocol_handle_play()
 //    -> prompt_play_wav_from_sd("/prompts/training_start_hu.wav")   // M5.Speaker ownership
 //    -> audio_set_dac_output(AUDIO_DAC_OUT_HEADPHONE)
-//   -> audio_start_playback(track)                                  // music pipeline ownership
+//    -> audio_start_playback(track)                                 // music pipeline ownership

@@ -57,10 +57,13 @@ bool play_from_sd(const char* path)
     }
   }
 
+  // Explicit handoff cleanup before music route starts.
   M5.Speaker.stop();
-  M5.Speaker.end();
+  delay(10);
   M5.Speaker.setVolume(0);
+  delay(5);
   M5.Speaker.end();
+  delay(20);
 
   free(buf);
   return true;
@@ -72,9 +75,11 @@ void prompt_setup()
 {
   // Reset speaker state to a known silent baseline.
   M5.Speaker.stop();
-  M5.Speaker.end();
+  delay(10);
   M5.Speaker.setVolume(0);
+  delay(5);
   M5.Speaker.end();
+  delay(20);
 }
 
 bool prompt_play_wav_from_sd(const char* fullPath)
