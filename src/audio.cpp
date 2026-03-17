@@ -1,5 +1,6 @@
 #include "audio.h"
 #include "audio_commands.h"
+#include "i2c_bus.h"
 
 // -----------------------------------------------------------------------------
 // Soft limiter
@@ -49,24 +50,20 @@ static constexpr int SPK_I2S_LRCK_PIN = 0;
 static constexpr int SPK_I2S_DOUT_PIN = 2;
 
 // -----------------------------------------------------------------------------
-// I2C protection and cached headphone state
-// - serialize Wire access across tasks
-// - keep the last known jack state if a read fails
+// Shared I2C bus access + cached headphone state
 // -----------------------------------------------------------------------------
-static SemaphoreHandle_t g_i2c_mutex = nullptr;
-
-static inline bool i2c_lock(uint32_t timeout_ms = 50) {
-  if (!g_i2c_mutex) return true;
-  return xSemaphoreTake(g_i2c_mutex, pdMS_TO_TICKS(timeout_ms)) == pdTRUE;
-}
-
-static inline void i2c_unlock() {
-  if (g_i2c_mutex) xSemaphoreGive(g_i2c_mutex);
-}
-
 static bool g_hp_cached = false;
+static bool g_hp_stable = false;
+static bool g_hp_last_raw = false;
+static uint32_t g_hp_last_change_ms = 0;
 static uint32_t g_hp_cached_ms = 0;
 static constexpr uint32_t HP_CACHE_MS = 300;
+static constexpr uint32_t HP_DEBOUNCE_MS = 80;
+
+static constexpr uint8_t HPDET_I2C_ADDR = 0x33;
+static constexpr uint8_t HPDET_REG      = 0x20;
+static constexpr uint8_t HPDET_MASK     = 0x01;
+static constexpr bool HPDET_ACTIVE_LOW  = false;
 
 // AXP192 speaker amplifier control for the Core2 internal speaker.
 static bool g_spk_amp_on = false;
@@ -704,9 +701,7 @@ void audio_setup()
   M5.Speaker.end();
   Serial.println("[AUDIO] audio_setup()");
 
-  if (!g_i2c_mutex) {
-    g_i2c_mutex = xSemaphoreCreateMutex();
-  }
+  i2c_bus_init();
 
   // Mount SD early so playback and track enumeration share the same state.
   audio_sd_begin();
@@ -1012,14 +1007,62 @@ bool audio_take_track_ended_event()
 }
 
 // Headphone jack detection via the Module Audio controller over I2C.
-// This function is still running in demo-safe mode and should be restored later.
+// Uses shared I2C lock, cache and debounce for stable runtime behaviour.
+static bool hpdet_read_reg(uint8_t& value)
+{
+  if (!i2c_lock(80)) return false;
+
+  Wire.beginTransmission(HPDET_I2C_ADDR);
+  Wire.write(HPDET_REG);
+  uint8_t err = Wire.endTransmission(false);
+  if (err != 0) {
+    i2c_unlock();
+    return false;
+  }
+
+  uint8_t n = Wire.requestFrom((int)HPDET_I2C_ADDR, 1);
+  if (n != 1) {
+    i2c_unlock();
+    return false;
+  }
+
+  value = Wire.read();
+  i2c_unlock();
+  return true;
+}
+
+static bool hpdet_decode_inserted(uint8_t regv)
+{
+  const bool bit_set = ((regv & HPDET_MASK) != 0);
+  return HPDET_ACTIVE_LOW ? !bit_set : bit_set;
+}
+
 bool audio_headphone_inserted()
 {
-  // Demo-safe patch: always report headphone present.
+  const uint32_t now = millis();
+  uint8_t regv = 0;
 
-  g_hp_cached = true;
-  g_hp_cached_ms = millis();
-  return true;
+  if (!hpdet_read_reg(regv)) {
+    if ((now - g_hp_cached_ms) <= HP_CACHE_MS) {
+      return g_hp_cached;
+    }
+    return g_hp_stable;
+  }
+
+  const bool raw = hpdet_decode_inserted(regv);
+
+  if (raw != g_hp_last_raw) {
+    g_hp_last_raw = raw;
+    g_hp_last_change_ms = now;
+  }
+
+  if ((now - g_hp_last_change_ms) >= HP_DEBOUNCE_MS) {
+    g_hp_stable = raw;
+  }
+
+  g_hp_cached = g_hp_stable;
+  g_hp_cached_ms = now;
+  return g_hp_stable;
 }
 
 // -----------------------------------------------------------------------------
