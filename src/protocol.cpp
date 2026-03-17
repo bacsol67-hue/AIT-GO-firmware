@@ -424,6 +424,10 @@ void protocol_loop() {
       (void)prompt_play_wav_from_sd(wav);
     }
 
+// Training-start prompt ownership stays in prompt_player.cpp for now.
+// Do not replace this with prompts_play_file_blocking() or audio_start_playback()
+// until the full audio ownership cleanup is completed.
+
     g_session_active = false;
     g_proto_state    = STATE_IDLE;
     g_pause_started_ms = 0;
@@ -719,3 +723,9 @@ void protocol_commit_pending_volume() {
 
   g_pending_vol_dirty = false;
 }
+
+//PLAY gomb
+// -> protocol_handle_play()
+//    -> prompt_play_wav_from_sd("/prompts/training_start_hu.wav")   // M5.Speaker ownership
+//    -> audio_set_dac_output(AUDIO_DAC_OUT_HEADPHONE)
+//   -> audio_start_playback(track)                                  // music pipeline ownership

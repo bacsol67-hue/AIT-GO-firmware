@@ -1,3 +1,4 @@
+
 #include "prompts.h"
 
 #include "audio.h"
@@ -45,6 +46,11 @@ bool resolve_prompt(const char* name, char* out, size_t out_sz)
 }
 
 }  // namespace
+
+// NOTE (Phase A):
+// This helper uses the audio pipeline speaker route, but it is not the ownership path
+// for training start/end prompts triggered by protocol.cpp.
+// Training prompts currently belong to prompt_player.cpp (M5.Speaker path).
 
 bool prompts_play_file_blocking(const char* filename_in_prompts_dir)
 {

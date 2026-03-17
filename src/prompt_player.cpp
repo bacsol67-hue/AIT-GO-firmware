@@ -1,3 +1,8 @@
+// Prompt ownership rule (Phase A):
+// Training prompts are played exclusively through prompt_player.cpp using M5.Speaker.
+// Do not reroute training prompts through audio_start_playback() / audio pipeline here.
+// Music playback ownership remains in audio.cpp.
+
 #include "prompt_player.h"
 
 #include <Arduino.h>
