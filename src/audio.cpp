@@ -1040,9 +1040,19 @@ static bool hpdet_decode_inserted(uint8_t regv)
 bool audio_headphone_inserted()
 {
   const uint32_t now = millis();
-  uint8_t regv = 0;
 
+  static uint32_t g_hp_last_poll_ms = 0;
+  static constexpr uint32_t HP_POLL_MS = 250;
+
+  // Poll ritkítás: a stabil állapotot adjuk vissza, ha túl korán kérdezik újra.
+  if ((now - g_hp_last_poll_ms) < HP_POLL_MS) {
+    return g_hp_stable;
+  }
+  g_hp_last_poll_ms = now;
+
+  uint8_t regv = 0;
   if (!hpdet_read_reg(regv)) {
+    // I2C hiba esetén maradjon a legutóbbi stabil/cache-elt állapot.
     if ((now - g_hp_cached_ms) <= HP_CACHE_MS) {
       return g_hp_cached;
     }
