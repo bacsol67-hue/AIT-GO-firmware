@@ -1,46 +1,59 @@
-// mqtt.cpp
 #include "mqtt.h"
-#include <WiFi.h>
+
 #include <ArduinoJson.h>
+#include <WiFi.h>
 #include <freertos/FreeRTOS.h>
 #include <freertos/timers.h>
 #include <time.h>
 
-static AsyncMqttClient* g_client          = nullptr;
-static DeviceConfig     g_cfg;
-static bool             g_enabled         = false;
-static TimerHandle_t    g_reconnect_timer = nullptr;
+// Module state
+static AsyncMqttClient* g_client = nullptr;
+static DeviceConfig g_cfg;
+static bool g_enabled = false;
+static bool g_allow_cmds = false;
+static TimerHandle_t g_reconnect_timer = nullptr;
 
-// Heartbeat időzítés
-static unsigned long    g_lastHeartbeatMs = 0;
-static const unsigned long HEARTBEAT_MS   = 300000UL; // 5 perc
+// Activity and heartbeat tracking
+static unsigned long g_last_heartbeat_ms = 0;
+static unsigned long g_last_activity_ms = 0;
+static constexpr unsigned long HEARTBEAT_MS = 300000UL;  // 5 minutes
+static constexpr unsigned long RECONNECT_MS = 2000UL;
 
-// Parancs engedélyezés / aktivitás követés
-static bool             g_allow_cmds      = false;
-static unsigned long    g_lastActivityMs  = 0;        // bármilyen RX/TX MQTT aktivitás
-
-// előre deklarációk
+// Forward declarations
 static void mqtt_connect();
 static void mqtt_timer_cb(TimerHandle_t xTimer);
-static void onMqttConnect(bool sessionPresent);
-static void onMqttDisconnect(AsyncMqttClientDisconnectReason reason);
-static void onMqttMessage(char* topic, char* payload,
-                          AsyncMqttClientMessageProperties properties,
-                          size_t len, size_t index, size_t total);
+static void on_mqtt_connect(bool sessionPresent);
+static void on_mqtt_disconnect(AsyncMqttClientDisconnectReason reason);
+static void on_mqtt_message(char* topic,
+                            char* payload,
+                            AsyncMqttClientMessageProperties properties,
+                            size_t len,
+                            size_t index,
+                            size_t total);
 static void publish_json(const String& topic, const String& payload);
-static String buildHeartbeatJson();
+static String build_heartbeat_json();
+static void touch_activity();
 
+// Internal helpers
 static void touch_activity() {
-    g_lastActivityMs = millis();
+    g_last_activity_ms = millis();
 }
 
 static void mqtt_connect() {
-    if (!g_enabled)                return;
-    if (!g_client)                 return;
-    if (!WiFi.isConnected())       return;
-    if (g_client->connected())     return;
+    if (!g_enabled) {
+        return;
+    }
+    if (!g_client) {
+        return;
+    }
+    if (!WiFi.isConnected()) {
+        return;
+    }
+    if (g_client->connected()) {
+        return;
+    }
 
-    Serial.println("[MQTT] connectToMqtt()");
+    Serial.println("[MQTT] connect()");
     g_client->connect();
 }
 
@@ -49,147 +62,156 @@ static void mqtt_timer_cb(TimerHandle_t xTimer) {
     mqtt_connect();
 }
 
-static void onMqttConnect(bool sessionPresent) {
-    Serial.printf("[MQTT] Connected. sessionPresent=%d\n", sessionPresent ? 1 : 0);
+static void on_mqtt_connect(bool sessionPresent) {
+    Serial.printf("[MQTT] Connected. sessionPresent=%d\n",
+                  sessionPresent ? 1 : 0);
 
-    // Feliratkozás a parancs csatornára
-    String cmdTopic = g_cfg.mqtt_base + "/cmd/#";
-    g_client->subscribe(cmdTopic.c_str(), 0);
+    // Subscribe to the command subtree after the connection is up.
+    String cmd_topic = g_cfg.mqtt_base + "/cmd/#";
+    g_client->subscribe(cmd_topic.c_str(), 0);
 
-    // Azonnali heartbeat a következő loop-ban
-    g_lastHeartbeatMs = 0;
+    // Force an immediate heartbeat on the next mqtt_loop() call.
+    g_last_heartbeat_ms = 0;
     touch_activity();
 }
 
-static void onMqttDisconnect(AsyncMqttClientDisconnectReason reason) {
-    Serial.printf("[MQTT] Disconnected reason=%d\n", (int)reason);
+static void on_mqtt_disconnect(AsyncMqttClientDisconnectReason reason) {
+    Serial.printf("[MQTT] Disconnected. reason=%d\n", static_cast<int>(reason));
 
-    if (g_enabled && WiFi.isConnected()) {
-        // próbálkozzunk újra 2 mp múlva
-        if (g_reconnect_timer) {
-            xTimerChangePeriod(g_reconnect_timer, pdMS_TO_TICKS(2000), 0);
-            xTimerStart(g_reconnect_timer, 0);
-        }
+    if (g_enabled && WiFi.isConnected() && g_reconnect_timer) {
+        xTimerChangePeriod(g_reconnect_timer, pdMS_TO_TICKS(RECONNECT_MS), 0);
+        xTimerStart(g_reconnect_timer, 0);
     }
 }
 
-static void onMqttMessage(char* topic, char* payload,
-                          AsyncMqttClientMessageProperties properties,
-                          size_t len, size_t index, size_t total) {
+static void on_mqtt_message(char* topic,
+                            char* payload,
+                            AsyncMqttClientMessageProperties properties,
+                            size_t len,
+                            size_t index,
+                            size_t total) {
     (void)properties;
     (void)index;
     (void)total;
 
     touch_activity();
 
-    Serial.printf("[MQTT] Message topic=%s len=%u\n", topic, (unsigned)len);
+    Serial.printf("[MQTT] Message. topic=%s len=%u\n", topic, static_cast<unsigned>(len));
 
     if (!g_allow_cmds) {
-        Serial.println("[MQTT] Bejövő parancs elutasítva (allow_cmds=FALSE).");
+        Serial.println("[MQTT] Incoming command rejected (allow_cmds=FALSE).");
         return;
     }
 
     String body;
-    body.reserve(len+1);
-    for (size_t i = 0; i < len; ++i) body += (char)payload[i];
+    body.reserve(len + 1);
+    for (size_t i = 0; i < len; ++i) {
+        body += static_cast<char>(payload[i]);
+    }
+
     Serial.printf("[MQTT] Payload: %s\n", body.c_str());
 
-    // TODO: JSON parse + parancs dispatch (set_volume / toggle_notch / stb.)
+    // TODO: JSON parse and command dispatch.
 }
 
 static void publish_json(const String& topic, const String& payload) {
-    if (!g_client) return;
-    if (!g_client->connected()) return;
+    if (!g_client) {
+        return;
+    }
+    if (!g_client->connected()) {
+        return;
+    }
+
     g_client->publish(topic.c_str(), 0, true, payload.c_str());
     touch_activity();
 }
 
-// nagyon minimál heartbeat – időbélyeg
-static String buildHeartbeatJson() {
+static String build_heartbeat_json() {
     DynamicJsonDocument doc(256);
-    doc["ts"] = (uint32_t)time(nullptr);
+    doc["ts"] = static_cast<uint32_t>(time(nullptr));
+
     String out;
     serializeJson(doc, out);
     return out;
 }
 
-// PUBLIC API
+// Public API
 void mqtt_begin(AsyncMqttClient* client, const DeviceConfig& cfg) {
     g_client = client;
-    g_cfg    = cfg;
+    g_cfg = cfg;
 
     if (!g_client) {
-        Serial.println("[MQTT] mqtt_begin() null pointer!");
+        Serial.println("[MQTT] mqtt_begin() received null client.");
         return;
     }
 
-    // broker cím/port/user/pass beállítása
-    g_client->setServer(cfg.mqtt_host.c_str(),
-                        cfg.mqtt_port ? cfg.mqtt_port : 1883);
+    g_client->setServer(cfg.mqtt_host.c_str(), cfg.mqtt_port ? cfg.mqtt_port : 1883);
 
     if (cfg.mqtt_user.length()) {
-        g_client->setCredentials(cfg.mqtt_user.c_str(),
-                                 cfg.mqtt_pass.c_str());
+        g_client->setCredentials(cfg.mqtt_user.c_str(), cfg.mqtt_pass.c_str());
     }
 
-    // callbackek
-    g_client->onConnect(onMqttConnect);
-    g_client->onDisconnect(onMqttDisconnect);
-    g_client->onMessage(onMqttMessage);
+    g_client->onConnect(on_mqtt_connect);
+    g_client->onDisconnect(on_mqtt_disconnect);
+    g_client->onMessage(on_mqtt_message);
 
-    // reconnect timer
     if (!g_reconnect_timer) {
-        g_reconnect_timer = xTimerCreate(
-            "mqtt_recon",
-            pdMS_TO_TICKS(2000),
-            pdFALSE,
-            nullptr,
-            mqtt_timer_cb
-        );
+        g_reconnect_timer = xTimerCreate("mqtt_recon",
+                                         pdMS_TO_TICKS(RECONNECT_MS),
+                                         pdFALSE,
+                                         nullptr,
+                                         mqtt_timer_cb);
     }
 
-    Serial.println("[MQTT] mqtt_begin() kész.");
+    Serial.println("[MQTT] mqtt_begin() ready.");
 }
 
 void mqtt_enable(bool enabled) {
     g_enabled = enabled;
 
-    if (!g_client) return;
+    if (!g_client) {
+        return;
+    }
 
     if (enabled) {
         mqtt_connect();
-    } else {
-        if (g_client->connected()) {
-            g_client->disconnect();
-        }
+    } else if (g_client->connected()) {
+        g_client->disconnect();
     }
 }
 
 void mqtt_loop() {
-    if (!g_enabled)             return;
-    if (!g_client)              return;
-    if (!g_client->connected()) return;
+    if (!g_enabled) {
+        return;
+    }
+    if (!g_client) {
+        return;
+    }
+    if (!g_client->connected()) {
+        return;
+    }
 
-    unsigned long now = millis();
-    if (now - g_lastHeartbeatMs > HEARTBEAT_MS) {
-        g_lastHeartbeatMs = now;
+    const unsigned long now = millis();
+    if (now - g_last_heartbeat_ms > HEARTBEAT_MS) {
+        g_last_heartbeat_ms = now;
 
-        String topic   = g_cfg.mqtt_base + "/status/heartbeat";
-        String payload = buildHeartbeatJson();
+        const String topic = g_cfg.mqtt_base + "/status/heartbeat";
+        const String payload = build_heartbeat_json();
         publish_json(topic, payload);
     }
 }
 
-// publikus eseményküldés (pl. blokk_start, blokk_end)
 void mqtt_publish_event(const String& eventJson) {
-    if (!g_client)              return;
-    if (!g_client->connected()) return;
+    if (!g_client) {
+        return;
+    }
+    if (!g_client->connected()) {
+        return;
+    }
 
-    String topic = g_cfg.mqtt_base + "/event";
+    const String topic = g_cfg.mqtt_base + "/event";
     publish_json(topic, eventJson);
 }
-
-// ===== KIEGÉSZÍTŐ FUNKCIÓK (linker hibák miatt) =====
 
 void mqtt_set_allow_cmds(bool allow_cmds) {
     g_allow_cmds = allow_cmds;
@@ -197,12 +219,14 @@ void mqtt_set_allow_cmds(bool allow_cmds) {
 }
 
 bool mqtt_is_connected() {
-    return (g_client && g_client->connected());
+    return g_client && g_client->connected();
 }
 
 bool mqtt_had_recent_activity(unsigned int window_ms) {
-    if (window_ms == 0) return false;
+    if (window_ms == 0) {
+        return false;
+    }
+
     const unsigned long now = millis();
-    // millis() túlcsordulás-biztos összehasonlítás
-    return (now - g_lastActivityMs) <= (unsigned long)window_ms;
+    return (now - g_last_activity_ms) <= static_cast<unsigned long>(window_ms);
 }

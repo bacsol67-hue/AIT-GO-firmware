@@ -1,226 +1,264 @@
-// state.cpp - JAVÍTOTT, Arduino String és egységes diagnostics/session tagokkal
-
 #include "state.h"
+
 #include <Arduino.h>
+#include <ArduinoJson.h>
 #include <FS.h>
 #include <LittleFS.h>
-#include <ArduinoJson.h>
-#include <vector>
+
 #include <algorithm>
+#include <vector>
 
+// -----------------------------------------------------------------------------
+// Calibration cache
+// -----------------------------------------------------------------------------
+// /calibration.json format:
+// [ { "db": 55, "percent": 35 }, ... ]
 
-// --- Kalibráció (dB <-> % görbe) ---------------------------------------------
-// Formátum: /calibration.json = [ { "db": 55, "percent": 35 }, ... ]
 struct CalibPoint {
-  float db = 0.0f;
-  float percent = 0.0f;
+    float db = 0.0f;
+    float percent = 0.0f;
 };
 
 static CalibPoint g_calib_pts[32];
-static int        g_calib_n = 0;
-// true csak akkor, ha SIKERESEN be lett töltve a görbe.
-static bool       g_calib_loaded = false;
+static int g_calib_n = 0;
+static bool g_calib_loaded = false;
 
 static void calib_clear() {
-  g_calib_n = 0;
-  g_calib_loaded = false;
+    g_calib_n = 0;
+    g_calib_loaded = false;
 }
 
 static bool calib_load_from_fs() {
-  // Csak akkor jelöljük betöltöttnek, ha tényleg sikerült.
-  g_calib_n = 0;
-  g_calib_loaded = false;
+    g_calib_n = 0;
+    g_calib_loaded = false;
 
-  // LittleFS-t a firmware már mountolja state_begin() során.
-  // Itt csak olvasunk és létezésre ellenőrzünk, hogy ne dobáljon VFS hibát hiányzó fájlnál.
-  if (!LittleFS.exists("/calibration.json")) return false;
-  File f = LittleFS.open("/calibration.json", "r");
-  if (!f) return false;
+    if (!LittleFS.exists("/calibration.json")) {
+        return false;
+    }
 
-  String body = f.readString();
-  f.close();
-  if (!body.length()) return false;
+    File f = LittleFS.open("/calibration.json", "r");
+    if (!f) {
+        return false;
+    }
 
-  DynamicJsonDocument doc(2048);
-  auto err = deserializeJson(doc, body);
-  if (err) return false;
-  if (!doc.is<JsonArray>()) return false;
+    String body = f.readString();
+    f.close();
 
-  JsonArray arr = doc.as<JsonArray>();
-  for (JsonVariant v : arr) {
-    if (!v.is<JsonObject>()) continue;
-    float db = v["db"] | NAN;
-    float pc = v["percent"] | NAN;
-    if (!isfinite(db) || !isfinite(pc)) continue;
-    if (g_calib_n >= (int)(sizeof(g_calib_pts) / sizeof(g_calib_pts[0]))) break;
-    if (pc < 0) pc = 0;
-    if (pc > 100) pc = 100;
-    g_calib_pts[g_calib_n].db = db;
-    g_calib_pts[g_calib_n].percent = pc;
-    g_calib_n++;
-  }
+    if (!body.length()) {
+        return false;
+    }
 
-  if (g_calib_n <= 0) return false;
+    DynamicJsonDocument doc(2048);
+    auto err = deserializeJson(doc, body);
+    if (err || !doc.is<JsonArray>()) {
+        return false;
+    }
 
-  std::sort(g_calib_pts, g_calib_pts + g_calib_n,
-            [](const CalibPoint& a, const CalibPoint& b){ return a.db < b.db; });
+    JsonArray arr = doc.as<JsonArray>();
+    for (JsonVariant v : arr) {
+        if (!v.is<JsonObject>()) {
+            continue;
+        }
 
-  g_calib_loaded = true;
-  return true;
+        float db = v["db"] | NAN;
+        float pc = v["percent"] | NAN;
+        if (!isfinite(db) || !isfinite(pc)) {
+            continue;
+        }
+
+        if (g_calib_n >= static_cast<int>(sizeof(g_calib_pts) / sizeof(g_calib_pts[0]))) {
+            break;
+        }
+
+        if (pc < 0.0f) pc = 0.0f;
+        if (pc > 100.0f) pc = 100.0f;
+
+        g_calib_pts[g_calib_n].db = db;
+        g_calib_pts[g_calib_n].percent = pc;
+        ++g_calib_n;
+    }
+
+    if (g_calib_n <= 0) {
+        return false;
+    }
+
+    std::sort(
+        g_calib_pts,
+        g_calib_pts + g_calib_n,
+        [](const CalibPoint& a, const CalibPoint& b) { return a.db < b.db; }
+    );
+
+    g_calib_loaded = true;
+    return true;
 }
 
-// dB -> százalék (0..100) lineáris interpolációval; ha nincs kalibráció: fallback 40..85 dB -> 0..100%
-float state_db_to_percent(float targetDb) {
-  if (!isfinite(targetDb)) return NAN;
-
-  // Lusta betöltés: első híváskor próbáljuk meg a fájlból betölteni.
-  if (!g_calib_loaded) {
-    (void)calib_load_from_fs();
-  }
-
-  if (g_calib_n <= 0) {
-    const float MIN_DB = 40.0f;
-    const float MAX_DB = 85.0f;
-    if (targetDb <= MIN_DB) return 0.0f;
-    if (targetDb >= MAX_DB) return 100.0f;
-    return (targetDb - MIN_DB) * 100.0f / (MAX_DB - MIN_DB);
-  }
-
-  if (targetDb <= g_calib_pts[0].db) return g_calib_pts[0].percent;
-  if (targetDb >= g_calib_pts[g_calib_n - 1].db) return g_calib_pts[g_calib_n - 1].percent;
-
-  for (int i = 0; i < g_calib_n - 1; ++i) {
-    const CalibPoint& p1 = g_calib_pts[i];
-    const CalibPoint& p2 = g_calib_pts[i + 1];
-    if (targetDb >= p1.db && targetDb <= p2.db) {
-      float ratio = (targetDb - p1.db) / (p2.db - p1.db);
-      return p1.percent + ratio * (p2.percent - p1.percent);
+float state_db_to_percent(float target_db) {
+    if (!isfinite(target_db)) {
+        return NAN;
     }
-  }
 
-  return g_calib_pts[g_calib_n - 1].percent;
+    if (!g_calib_loaded) {
+        (void)calib_load_from_fs();
+    }
+
+    if (g_calib_n <= 0) {
+        const float kMinDb = 40.0f;
+        const float kMaxDb = 85.0f;
+
+        if (target_db <= kMinDb) return 0.0f;
+        if (target_db >= kMaxDb) return 100.0f;
+
+        return (target_db - kMinDb) * 100.0f / (kMaxDb - kMinDb);
+    }
+
+    if (target_db <= g_calib_pts[0].db) {
+        return g_calib_pts[0].percent;
+    }
+
+    if (target_db >= g_calib_pts[g_calib_n - 1].db) {
+        return g_calib_pts[g_calib_n - 1].percent;
+    }
+
+    for (int i = 0; i < g_calib_n - 1; ++i) {
+        const CalibPoint& p1 = g_calib_pts[i];
+        const CalibPoint& p2 = g_calib_pts[i + 1];
+        if (target_db >= p1.db && target_db <= p2.db) {
+            float ratio = (target_db - p1.db) / (p2.db - p1.db);
+            return p1.percent + ratio * (p2.percent - p1.percent);
+        }
+    }
+
+    return g_calib_pts[g_calib_n - 1].percent;
 }
 
 void state_calibration_invalidate() {
-  // Következő state_db_to_percent() hívás újratölti a fájlt.
-  calib_clear();
+    calib_clear();
 }
 
+// -----------------------------------------------------------------------------
+// Filesystem paths
+// -----------------------------------------------------------------------------
 
-// --- LittleFS fájlnevek ----------------------------------------------------
-static const char* CONFIG_FILE      = "/config.json";
-static const char* CLIENTS_FILE     = "/clients.json";
-static const char* ACTIVE_IDX_FILE  = "/active.txt";
-static const char* LOG_DIR          = "/logs";
+static const char* CONFIG_FILE = "/config.json";
+static const char* CLIENTS_FILE = "/clients.json";
+static const char* ACTIVE_IDX_FILE = "/active.txt";
+static const char* LOG_DIR = "/logs";
 
-// --- Globális RAM állapot ---------------------------------------------------
-static DeviceConfig            g_cfg;
-static std::vector<AitClient>  g_clients;
-static int                     g_active_client_idx = -1;
+// -----------------------------------------------------------------------------
+// In-memory state
+// -----------------------------------------------------------------------------
 
-// --- config.json betöltése --------------------------------------------------
+static DeviceConfig g_cfg;
+static std::vector<AitClient> g_clients;
+static int g_active_client_idx = -1;
+
+// -----------------------------------------------------------------------------
+// Config loading
+// -----------------------------------------------------------------------------
+
 static bool load_config() {
-    g_cfg = DeviceConfig(); // alap üres
+    g_cfg = DeviceConfig();
 
     if (!LittleFS.exists(CONFIG_FILE)) {
-        Serial.println("[STATE] Nincs config.json, üres alapértékek.");
+        Serial.println("[STATE] Missing config.json, using empty defaults.");
         return false;
     }
 
     File f = LittleFS.open(CONFIG_FILE, "r");
     if (!f) {
-        Serial.println("[STATE] config.json megnyitási hiba!");
+        Serial.println("[STATE] Failed to open config.json.");
         return false;
     }
 
     DynamicJsonDocument doc(2048);
     DeserializationError err = deserializeJson(doc, f);
     f.close();
+
     if (err) {
-        Serial.printf("[STATE] config.json JSON hiba: %s\n", err.c_str());
+        Serial.printf("[STATE] config.json JSON error: %s\n", err.c_str());
         return false;
     }
 
-    g_cfg.trainer_ssid   = doc["trainer_ssid"]   | "";
-    g_cfg.trainer_pass   = doc["trainer_pass"]   | "";
-    g_cfg.client_ssid    = doc["client_ssid"]    | "";
-    g_cfg.client_pass    = doc["client_pass"]    | "";
+    g_cfg.trainer_ssid = doc["trainer_ssid"] | "";
+    g_cfg.trainer_pass = doc["trainer_pass"] | "";
+    g_cfg.client_ssid = doc["client_ssid"] | "";
+    g_cfg.client_pass = doc["client_pass"] | "";
 
-    g_cfg.bt_name        = doc["bt_name"]        | "";
-    g_cfg.bt_local_name  = doc["bt_local_name"]  | "";
-    g_cfg.bt_addr        = doc["bt_addr"]        | "";
+    g_cfg.bt_name = doc["bt_name"] | "";
+    g_cfg.bt_local_name = doc["bt_local_name"] | "";
+    g_cfg.bt_addr = doc["bt_addr"] | "";
 
-    g_cfg.mqtt_host      = doc["mqtt_host"]      | "";
-    g_cfg.mqtt_port      = doc["mqtt_port"]      | 1883;
-    g_cfg.mqtt_user      = doc["mqtt_user"]      | "";
-    g_cfg.mqtt_pass      = doc["mqtt_pass"]      | "";
-    g_cfg.mqtt_base      = doc["mqtt_base"]      | "";
+    g_cfg.mqtt_host = doc["mqtt_host"] | "";
+    g_cfg.mqtt_port = doc["mqtt_port"] | 1883;
+    g_cfg.mqtt_user = doc["mqtt_user"] | "";
+    g_cfg.mqtt_pass = doc["mqtt_pass"] | "";
+    g_cfg.mqtt_base = doc["mqtt_base"] | "";
+    g_cfg.mqtt_tls = doc["mqtt_tls"] | 0;
+    g_cfg.mqtt_ca_path = doc["mqtt_ca_path"] | "";
 
-    g_cfg.mqtt_tls       = doc["mqtt_tls"]       | 0;
-    g_cfg.mqtt_ca_path   = doc["mqtt_ca_path"]   | "";
+    g_cfg.mode = doc["mode"] | "trainer";
 
-    g_cfg.mode           = doc["mode"]           | "trainer";
-
-    Serial.println("[STATE] config.json betöltve.");
+    Serial.println("[STATE] config.json loaded.");
     return true;
 }
 
-// --- clients.json betöltése --------------------------------------------------
+// -----------------------------------------------------------------------------
+// Client database loading / saving
+// -----------------------------------------------------------------------------
+
 static bool load_clients() {
     g_clients.clear();
 
     if (!LittleFS.exists(CLIENTS_FILE)) {
-        Serial.println("[STATE] Nincs clients.json, üres klienslista.");
+        Serial.println("[STATE] Missing clients.json, using empty client list.");
         return false;
     }
 
     File f = LittleFS.open(CLIENTS_FILE, "r");
     if (!f) {
-        Serial.println("[STATE] clients.json megnyitási hiba!");
+        Serial.println("[STATE] Failed to open clients.json.");
         return false;
     }
 
     DynamicJsonDocument doc(32768);
     DeserializationError err = deserializeJson(doc, f);
     f.close();
+
     if (err) {
-        Serial.printf("[STATE] clients.json JSON hiba: %s\n", err.c_str());
+        Serial.printf("[STATE] clients.json JSON error: %s\n", err.c_str());
         return false;
     }
 
     if (!doc.is<JsonArray>()) {
-        Serial.println("[STATE] clients.json nem tömb?");
+        Serial.println("[STATE] clients.json is not an array.");
         return false;
     }
 
     for (JsonObject obj : doc.as<JsonArray>()) {
         AitClient c;
 
-        // --- ID: lehet szám vagy string → mindig Stringgé alakítjuk ---
         if (obj.containsKey("id")) {
-            JsonVariant vId = obj["id"];
-            if (vId.is<int>() || vId.is<long>() ||
-                vId.is<unsigned int>() || vId.is<unsigned long>()) {
-                long n = vId.as<long>();
-                c.id = String(n);              // pl. 1 → "1"
-            } else if (vId.is<const char*>()) {
-                const char* s = vId.as<const char*>();
+            JsonVariant v_id = obj["id"];
+            if (v_id.is<int>() || v_id.is<long>() || v_id.is<unsigned int>() || v_id.is<unsigned long>()) {
+                c.id = String(v_id.as<long>());
+            } else if (v_id.is<const char*>()) {
+                const char* s = v_id.as<const char*>();
                 c.id = s ? String(s) : String("");
             } else {
-                c.id = vId.as<String>();       // fallback
+                c.id = v_id.as<String>();
             }
         } else {
             c.id = "";
         }
 
-        c.name          = obj["name"]           | "";
-        c.dob           = obj["dob"]            | "";
-        c.active        = obj["active"]         | false;
+        c.name = obj["name"] | "";
+        c.dob = obj["dob"] | "";
+        c.active = obj["active"] | false;
 
-        // diagnostics
         c.diagnostics.asd = false;
         c.diagnostics.stuttering = false;
         c.diagnostics.has_audiogram = false;
+
         if (obj.containsKey("diagnostics") && obj["diagnostics"].is<JsonObject>()) {
             JsonObject d = obj["diagnostics"];
             c.diagnostics.asd = d["asd"] | false;
@@ -228,39 +266,53 @@ static bool load_clients() {
             c.diagnostics.has_audiogram = d["hasAudiogram"] | false;
         }
 
-        // audiogram
-        for (int i = 0; i < 11; ++i) { c.audiogram_l[i] = 0; c.audiogram_r[i] = 0; }
+        for (int i = 0; i < 11; ++i) {
+            c.audiogram_l[i] = 0;
+            c.audiogram_r[i] = 0;
+        }
+
         if (obj.containsKey("audiogram") && obj["audiogram"].is<JsonObject>()) {
             JsonObject ag = obj["audiogram"];
-            JsonArray L = ag["l"];
-            JsonArray R = ag["r"];
+            JsonArray left = ag["l"];
+            JsonArray right = ag["r"];
+
             for (int i = 0; i < 11; ++i) {
-                int lv = L[i] | 0;
-                int rv = R[i] | 0;
-                if (lv < -128) lv = -128; if (lv > 127) lv = 127;
-                if (rv < -128) rv = -128; if (rv > 127) rv = 127;
-                c.audiogram_l[i] = (int8_t)lv;
-                c.audiogram_r[i] = (int8_t)rv;
+                int lv = left[i] | 0;
+                int rv = right[i] | 0;
+
+                if (lv < -128) lv = -128;
+                if (lv > 127) lv = 127;
+                if (rv < -128) rv = -128;
+                if (rv > 127) rv = 127;
+
+                c.audiogram_l[i] = static_cast<int8_t>(lv);
+                c.audiogram_r[i] = static_cast<int8_t>(rv);
             }
-            if (!c.diagnostics.has_audiogram) c.diagnostics.has_audiogram = true;
+
+            if (!c.diagnostics.has_audiogram) {
+                c.diagnostics.has_audiogram = true;
+            }
             c.has_audiogram = c.diagnostics.has_audiogram;
         }
 
-        // trainings (20 blokk)
         for (int i = 0; i < 20; ++i) {
-            c.sessions[i].vl = 0;
-            c.sessions[i].vr = 0;
-            for (int k = 0; k < 6; ++k) c.sessions[i].f[k] = false;
+            c.sessions[i].vl = 0.0f;
+            c.sessions[i].vr = 0.0f;
+            for (int k = 0; k < 6; ++k) {
+                c.sessions[i].f[k] = false;
+            }
         }
+
         if (obj.containsKey("trainings") && obj["trainings"].is<JsonArray>()) {
             JsonArray t = obj["trainings"];
-            for (int i = 0; i < 20 && i < (int)t.size(); ++i) {
+            for (int i = 0; i < 20 && i < static_cast<int>(t.size()); ++i) {
                 JsonObject s = t[i];
                 c.sessions[i].vl = s["vl"] | c.sessions[i].vl;
                 c.sessions[i].vr = s["vr"] | c.sessions[i].vr;
+
                 if (s["f"].is<JsonArray>()) {
                     JsonArray ff = s["f"];
-                    for (int k = 0; k < 6 && k < (int)ff.size(); ++k) {
+                    for (int k = 0; k < 6 && k < static_cast<int>(ff.size()); ++k) {
                         c.sessions[i].f[k] = ff[k] | c.sessions[i].f[k];
                     }
                 }
@@ -270,114 +322,133 @@ static bool load_clients() {
         g_clients.push_back(c);
     }
 
-    Serial.printf("[STATE] clients.json betöltve, %u kliens.\n",
-                  (unsigned)g_clients.size());
+    Serial.printf("[STATE] clients.json loaded, %u clients.\n", static_cast<unsigned>(g_clients.size()));
     return true;
 }
 
-// --- clients.json mentése ----------------------------------------------------
 static bool save_clients() {
     DynamicJsonDocument doc(32768);
     JsonArray arr = doc.to<JsonArray>();
 
     for (const auto& c : g_clients) {
         JsonObject o = arr.createNestedObject();
-        o["id"]             = c.id;
-        o["name"]           = c.name;
-        o["dob"]            = c.dob;
-        o["active"]         = c.active;
-        // diagnostics
+        o["id"] = c.id;
+        o["name"] = c.name;
+        o["dob"] = c.dob;
+        o["active"] = c.active;
+
         {
             JsonObject d = o.createNestedObject("diagnostics");
             d["asd"] = c.diagnostics.asd;
             d["stuttering"] = c.diagnostics.stuttering;
             d["hasAudiogram"] = c.diagnostics.has_audiogram;
         }
-        // audiogram
+
         {
             JsonObject ag = o.createNestedObject("audiogram");
-            JsonArray L = ag.createNestedArray("l");
-            JsonArray R = ag.createNestedArray("r");
-            for (int i=0;i<11;i++) { L.add((int)c.audiogram_l[i]); R.add((int)c.audiogram_r[i]); }
+            JsonArray left = ag.createNestedArray("l");
+            JsonArray right = ag.createNestedArray("r");
+            for (int i = 0; i < 11; ++i) {
+                left.add(static_cast<int>(c.audiogram_l[i]));
+                right.add(static_cast<int>(c.audiogram_r[i]));
+            }
         }
-        // trainings (20)
+
         {
             JsonArray t = o.createNestedArray("trainings");
-            for (int i=0;i<20;i++) {
+            for (int i = 0; i < 20; ++i) {
                 JsonObject s = t.createNestedObject();
                 s["vl"] = c.sessions[i].vl;
                 s["vr"] = c.sessions[i].vr;
                 JsonArray ff = s.createNestedArray("f");
-                for (int k=0;k<6;k++) ff.add(c.sessions[i].f[k]);
+                for (int k = 0; k < 6; ++k) {
+                    ff.add(c.sessions[i].f[k]);
+                }
             }
         }
     }
 
     File f = LittleFS.open(CLIENTS_FILE, "w");
     if (!f) {
-        Serial.println("[STATE] clients.json mentési hiba!");
+        Serial.println("[STATE] Failed to save clients.json.");
         return false;
     }
+
     size_t n = serializeJson(doc, f);
     f.close();
 
-    Serial.printf("[STATE] clients.json mentve (%u byte).\n", (unsigned)n);
+    Serial.printf("[STATE] clients.json saved (%u bytes).\n", static_cast<unsigned>(n));
     return true;
 }
 
-// --- active.txt (aktív kliens index) betöltése ------------------------------
+// -----------------------------------------------------------------------------
+// Active client index persistence
+// -----------------------------------------------------------------------------
+
 static bool load_active_index() {
     g_active_client_idx = -1;
 
     if (!LittleFS.exists(ACTIVE_IDX_FILE)) {
-        Serial.println("[STATE] Nincs active.txt, nincs aktív kliens.");
+        Serial.println("[STATE] Missing active.txt, no active client.");
         return false;
     }
+
     File f = LittleFS.open(ACTIVE_IDX_FILE, "r");
     if (!f) {
-        Serial.println("[STATE] active.txt megnyitási hiba!");
+        Serial.println("[STATE] Failed to open active.txt.");
         return false;
     }
+
     String s = f.readStringUntil('\n');
     f.close();
 
     g_active_client_idx = s.toInt();
-    Serial.printf("[STATE] Aktív kliens index: %d\n", g_active_client_idx);
+    Serial.printf("[STATE] Active client index: %d\n", g_active_client_idx);
     return true;
 }
 
 static bool save_active_index() {
     File f = LittleFS.open(ACTIVE_IDX_FILE, "w");
     if (!f) {
-        Serial.println("[STATE] active.txt mentési hiba!");
+        Serial.println("[STATE] Failed to save active.txt.");
         return false;
     }
+
     f.printf("%d\n", g_active_client_idx);
     f.close();
-    Serial.printf("[STATE] Aktív kliens index mentve: %d\n", g_active_client_idx);
+
+    Serial.printf("[STATE] Active client index saved: %d\n", g_active_client_idx);
     return true;
 }
 
-// --- naplófájl útvonala egy klienshez --------------------------------------
+// -----------------------------------------------------------------------------
+// Per-client training log helpers
+// -----------------------------------------------------------------------------
+
 static String log_path_for(const String& client_id) {
-    String p = LOG_DIR;
-    if (!p.endsWith("/")) p += "/";
-    p += client_id;
-    p += ".json";
-    return p;
+    String path = LOG_DIR;
+    if (!path.endsWith("/")) {
+        path += "/";
+    }
+    path += client_id;
+    path += ".json";
+    return path;
 }
 
-// --- PUBLIC API -------------------------------------------------------------
+// -----------------------------------------------------------------------------
+// Public API
+// -----------------------------------------------------------------------------
+
 bool state_begin() {
-  calib_clear();
+    calib_clear();
 
     if (!LittleFS.begin(true)) {
-        Serial.println("[STATE] LittleFS mount FAIL!");
+        Serial.println("[STATE] LittleFS mount FAIL.");
         return false;
     }
+
     Serial.println("[STATE] LittleFS mount OK.");
 
-    // legyen /logs könyvtár
     if (!LittleFS.exists(LOG_DIR)) {
         LittleFS.mkdir(LOG_DIR);
     }
@@ -400,25 +471,24 @@ bool state_get_client(size_t index, AitClient& out) {
     if (index >= g_clients.size()) {
         return false;
     }
+
     out = g_clients[index];
     return true;
 }
 
 int state_find_client_index_by_id(const String& id) {
-    // 1) Első körben: pontos szöveges egyezés
     for (size_t i = 0; i < g_clients.size(); ++i) {
         if (g_clients[i].id == id) {
-            return (int)i;
+            return static_cast<int>(i);
         }
     }
 
-    // 2) Ha az ID számnak tűnik, próbáljuk numerikusan is
     if (id.length() > 0) {
         long n = id.toInt();
         if (n != 0 || id == "0") {
             for (size_t i = 0; i < g_clients.size(); ++i) {
                 if (g_clients[i].id.toInt() == n) {
-                    return (int)i;
+                    return static_cast<int>(i);
                 }
             }
         }
@@ -439,38 +509,36 @@ bool state_add_or_update_client(const AitClient& client) {
 
     bool ok = save_clients();
     if (ok && is_new) {
-        // Fresh per-client log so a newly created client always starts from block 1.
         TrainingLog fresh;
-        fresh.schema_version        = 2;
-        fresh.last_completed_block  = 0;
-        fresh.last_block_timestamp  = 0;
-        fresh.blocks_on_last_day    = 0;
-        fresh.volume_offset_db_x10  = 0;
+        fresh.schema_version = 2;
+        fresh.last_completed_block = 0;
+        fresh.last_block_timestamp = 0;
+        fresh.blocks_on_last_day = 0;
+        fresh.volume_offset_db_x10 = 0;
         state_save_training_log(client.id, fresh);
     }
+
     return ok;
 }
 
 bool state_delete_client(const String& client_id) {
     for (size_t i = 0; i < g_clients.size(); ++i) {
         if (g_clients[i].id == client_id) {
-            // Remove per-client log
             LittleFS.remove(log_path_for(client_id));
+            g_clients.erase(g_clients.begin() + static_cast<long>(i));
 
-            g_clients.erase(g_clients.begin() + i);
-
-            if (g_active_client_idx == (int)i) {
+            if (g_active_client_idx == static_cast<int>(i)) {
                 g_active_client_idx = -1;
                 save_active_index();
-            } else if (g_active_client_idx > (int)i) {
-                // Keep active index consistent after erase
-                g_active_client_idx--;
+            } else if (g_active_client_idx > static_cast<int>(i)) {
+                --g_active_client_idx;
                 save_active_index();
             }
 
             return save_clients();
         }
     }
+
     return false;
 }
 
@@ -479,28 +547,27 @@ int state_get_active_client_idx() {
 }
 
 bool state_set_active_client(int index) {
-    if (index < -1) return false;
-    if (index >= (int)g_clients.size()) return false;
+    if (index < -1) {
+        return false;
+    }
+    if (index >= static_cast<int>(g_clients.size())) {
+        return false;
+    }
 
     g_active_client_idx = index;
     return save_active_index();
 }
 
-// --- napló be/ki ------------------------------------------------------------
 bool state_load_training_log(const String& client_id, TrainingLog& out) {
-    // Defaults (brand new client)
-    out.schema_version       = 2;
+    out.schema_version = 2;
     out.last_completed_block = 0;
     out.last_block_timestamp = 0;
-    out.blocks_on_last_day   = 0;
+    out.blocks_on_last_day = 0;
     out.volume_offset_db_x10 = 0;
 
-    const String pth = log_path_for(client_id);
-
-    // Avoid repeated noisy VFS errors if the file is missing: create an initial log once.
-    File f = LittleFS.open(pth, "r");
+    const String path = log_path_for(client_id);
+    File f = LittleFS.open(path, "r");
     if (!f) {
-        // Create default log for this client so subsequent reads are clean.
         state_save_training_log(client_id, out);
         return true;
     }
@@ -508,28 +575,26 @@ bool state_load_training_log(const String& client_id, TrainingLog& out) {
     DynamicJsonDocument doc(1024);
     DeserializationError err = deserializeJson(doc, f);
     f.close();
+
     if (err) {
-        Serial.printf("[STATE] Log JSON hiba: %s\n", err.c_str());
+        Serial.printf("[STATE] Training log JSON error: %s\n", err.c_str());
         return false;
     }
 
     uint8_t ver = doc["schema_version"] | 0;
-
     out.last_completed_block = doc["last_completed_block"] | 0;
     out.last_block_timestamp = doc["last_block_timestamp"] | 0;
-    out.blocks_on_last_day   = doc["blocks_on_last_day"]   | 0;
+    out.blocks_on_last_day = doc["blocks_on_last_day"] | 0;
     out.volume_offset_db_x10 = doc["volume_offset_db_x10"] | 0;
 
-    // V0/V1 -> V2 migráció (óvatos): régi/átmeneti firmware-ek a blokk INDÍTÁSAKOR írták a logot.
-    // Ez reboot után blokk-ugrást okozhatott (1 indítás után 2/20). Itt konzervatívan korrigálunk:
-    // - last_completed_block-- (hogy ne ugorjon át egy blokkot)
-    // - napi számláló + timestamp nullázása (szabályok újraindulnak)
-    // - volume_offset megmarad
+    // Migrate legacy logs that were written at block start instead of completion.
     if (ver < 2) {
-        if (out.last_completed_block > 0) out.last_completed_block -= 1;
-        out.blocks_on_last_day   = 0;
+        if (out.last_completed_block > 0) {
+            --out.last_completed_block;
+        }
+        out.blocks_on_last_day = 0;
         out.last_block_timestamp = 0;
-        out.schema_version       = 2;
+        out.schema_version = 2;
         state_save_training_log(client_id, out);
     } else {
         out.schema_version = ver;
@@ -538,26 +603,25 @@ bool state_load_training_log(const String& client_id, TrainingLog& out) {
     return true;
 }
 
-
 bool state_save_training_log(const String& client_id, const TrainingLog& log) {
-    String p = log_path_for(client_id);
-    File f = LittleFS.open(p, "w");
+    String path = log_path_for(client_id);
+    File f = LittleFS.open(path, "w");
     if (!f) {
-        Serial.printf("[STATE] Log mentési hiba %s\n", p.c_str());
+        Serial.printf("[STATE] Failed to save training log: %s\n", path.c_str());
         return false;
     }
 
     DynamicJsonDocument doc(1024);
-    // V3.0: mindig a V2 sémát írjuk ki.
-    doc["schema_version"]      = (uint8_t)2;
+    doc["schema_version"] = static_cast<uint8_t>(2);
     doc["last_completed_block"] = log.last_completed_block;
     doc["last_block_timestamp"] = log.last_block_timestamp;
-    doc["blocks_on_last_day"]   = log.blocks_on_last_day;
+    doc["blocks_on_last_day"] = log.blocks_on_last_day;
     doc["volume_offset_db_x10"] = log.volume_offset_db_x10;
 
     size_t n = serializeJson(doc, f);
     f.close();
-    Serial.printf("[STATE] Log mentve (%u byte): %s\n", (unsigned)n, p.c_str());
+
+    Serial.printf("[STATE] Training log saved (%u bytes): %s\n", static_cast<unsigned>(n), path.c_str());
     return true;
 }
 

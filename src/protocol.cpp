@@ -10,19 +10,14 @@
 #include <vector>
 #include <time.h>
 #include <math.h>
-// ---- master volume (dB offset) deferred persistence ----
+// Deferred persistence for master volume offset.
 static bool   g_pending_vol_dirty = false;
 static String g_pending_vol_client_id;
 static int16_t g_pending_vol_off_x10 = 0;
 
-
 static int seconds_until_tomorrow_local(time_t now);
 
-// Egyszerűsített, "teszt üzemmódú" protokoll.
-// Cél: terápia aktiválásakor elinduljon a soron következő zenei blokk,
-// szűrők nélkül, a web UI által beállított hangerővel.
-
-// --- Belső állapotok ---
+// Module state.
 
 static uint8_t   g_proto_state        = STATE_IDLE;
 static bool      g_session_active     = false;
@@ -30,37 +25,33 @@ static uint8_t   g_session_block_num  = 0;   // 1..20
 static String    g_session_client_id  = "";
 static uint32_t  g_session_start_ms   = 0;
 
-// --- Last computed volume (for UI) ---
+// Last computed output volume for UI display.
 static bool    g_last_vol_valid = false;
 static uint8_t g_last_vol_pct_l = 0;
 static uint8_t g_last_vol_pct_r = 0;
 
-// --- Last computed target dB (for UI 1..40 scale) ---
+// Last computed target dB for the 1..40 UI scale.
 static bool   g_last_vol_db_valid = false;
 static float  g_last_vol_db_l = NAN;
 static float  g_last_vol_db_r = NAN;
-
 
 static uint32_t  g_pause_started_ms  = 0;
 static uint32_t  g_pause_accum_ms    = 0; // összesített pause idő (ms)
 
 static std::vector<String> g_music_files;
 
-// ÚJ: egy blokkhoz használt random-lejátszási pool (indexek a g_music_files-hoz)
+// Per-block random playback pool (indices into g_music_files).
 static std::vector<int>    g_block_unused_indices;
-// ÚJ: aktuálisan játszott track (UI-hoz később jól jöhet)
+// Currently selected track.
 static String              g_current_track;
 
-// --- Lejátszás-indítás / track-vég védelmek ---
-// Audio parancsok aszinkron queue-n mennek az AudioTask felé. Ha a protocol_loop
-// túl gyorsan fut, a "még nem indult el" állapotot tévesen track-végnek
-// értelmezheti, és gyorsan kimeríti a blokkon belüli random poolt.
+// Guards against false track-end detection during async start.
 static bool     g_waiting_audio_start   = false;
 static uint32_t g_waiting_audio_start_ms= 0;
 static bool     g_prev_audio_running    = false;
 static bool     g_pool_exhausted_logged = false;
 
-// UI helper: paused state query
+// UI helper queries.
 bool protocol_is_session_paused() {
   return (g_proto_state == STATE_PAUSED);
 }
@@ -74,11 +65,9 @@ static const int MIN_BREAK_SEC        = 3 * 60 * 60; // 3 óra
 static const int DAILY_MAX_BLOCKS     = 2;          // napi max 2 tréning
 
 static bool is_time_ready(time_t t) {
-  // Ha nincs RTC/NTP idő, a rendszeridő 0 körül van. (Védjük a szabályokat.)
   return (t > 100000); // ~1970-01-02
 }
 
-// Pause idő kezelése: a blokk ideje pause alatt nem fogy.
 static uint32_t protocol_get_paused_ms(uint32_t now_ms) {
   uint32_t paused = g_pause_accum_ms;
   if (g_proto_state == STATE_PAUSED && g_pause_started_ms != 0 && now_ms >= g_pause_started_ms) {
@@ -103,8 +92,7 @@ static int protocol_calc_remaining_sec(uint32_t now_ms) {
   return remaining;
 }
 
-
-// --- Segédfüggvények ---
+// Internal helpers.
 
 static void proto_log(const String& msg) {
   Serial.print("[PROTO] ");
@@ -128,12 +116,11 @@ static time_t strip_to_local_day(time_t t) {
   return mktime(&tms);
 }
 
-// --- A) szabályok (napi limit + 3 óra szünet) ---
+// Start gate evaluation: daily limit and mandatory break.
 ProtoStartGate protocol_check_start_gate(int* out_wait_sec, int* out_next_block) {
   if (out_wait_sec)  *out_wait_sec  = 0;
   if (out_next_block) *out_next_block = 0;
 
-  // Aktív kliens kell
   int idx = state_get_active_client_idx();
   if (idx < 0) return PROTO_GATE_NO_CLIENT;
 
@@ -148,7 +135,6 @@ ProtoStartGate protocol_check_start_gate(int* out_wait_sec, int* out_next_block)
   if (nextBlock > 20) return PROTO_GATE_DONE;
   if (out_next_block) *out_next_block = nextBlock;
 
-  // Idő kell az érvényesítéshez
   time_t now = get_current_timestamp();
   if (!is_time_ready(now)) return PROTO_GATE_TIME_NOT_READY;
 
@@ -160,7 +146,6 @@ ProtoStartGate protocol_check_start_gate(int* out_wait_sec, int* out_next_block)
     if (last_day == today) blocks_today = log.blocks_on_last_day;
   }
   if (blocks_today >= DAILY_MAX_BLOCKS) {
-    // Napi limit elérve: legkorábban holnap 00:00-tól, DE a 3 órás minimum szünet továbbra is érvényes.
     time_t next_day = today + 24 * 3600;
     time_t next_allowed = next_day;
     if (log.last_block_timestamp != 0) {
@@ -174,7 +159,6 @@ ProtoStartGate protocol_check_start_gate(int* out_wait_sec, int* out_next_block)
     return PROTO_GATE_DAILY_LIMIT;
   }
 
-  // 3 órás szünet (utolsó BEFEJEZETT blokk végétől)
   if (log.last_block_timestamp != 0) {
     long diff = (long)difftime(now, log.last_block_timestamp);
     if (diff < MIN_BREAK_SEC) {
@@ -185,18 +169,15 @@ ProtoStartGate protocol_check_start_gate(int* out_wait_sec, int* out_next_block)
     }
   }
 
-  // Fejhallgató kell (vezetékes jack) – csak akkor döntő, ha egyébként indítható lenne.
-  // Így várakozás (3 óra / holnap) közben a nagy visszaszámláló nem ugrik vissza 30:00-ra.
   if (!audio_headphone_inserted()) return PROTO_GATE_NO_HEADPHONE;
 
   return PROTO_GATE_OK;
 }
 
-// SD:/musics beolvasása .wav / .mp3 fájlokra
+// Scan SD:/musics for playable audio files.
 static bool refresh_music_list_from_sd() {
   g_music_files.clear();
 
-  // Biztosítsuk, hogy az SD fel legyen csatolva (különben "File system is not mounted").
   if (!audio_sd_begin()) {
     proto_log("SD kartya nincs felcsatolva!");
     return false;
@@ -204,7 +185,6 @@ static bool refresh_music_list_from_sd() {
 
   File dir = SD.open("/musics");
   if (!dir || !dir.isDirectory()) {
-    // FAT-on előfordulhat, hogy a mappa neve nagybetűs (MUSICS)
     dir = SD.open("/MUSICS");
   }
   if (!dir || !dir.isDirectory()) {
@@ -247,7 +227,7 @@ static bool refresh_music_list_from_sd() {
   return true;
 }
 
-// ÚJ: aktuális blokkhoz random lejátszási pool felépítése (minden track egyszer szerepelhet)
+// Build the per-block random pool so each track is used at most once.
 static bool build_block_pool_from_current_files() {
   g_block_unused_indices.clear();
   for (int i = 0; i < (int)g_music_files.size(); ++i) {
@@ -261,7 +241,7 @@ static bool build_block_pool_from_current_files() {
   return true;
 }
 
-// ÚJ: kiválasztja a blokk következő, MÉG NEM játszott trackjét és el is indítja
+// Pick and start the next unused track in the current block.
 static bool start_next_track_in_block() {
   if (g_block_unused_indices.empty()) {
     proto_log("start_next_track_in_block: nincs tobb egyedi zene ebben a blokkban.");
@@ -285,23 +265,18 @@ static bool start_next_track_in_block() {
   g_current_track = g_music_files[track_index];
   proto_log(String("Blokk kovetkezo track: ") + g_current_track);
 
-  // Ha nincs fejhallgató / BT, az audio modul majd eldönti, hogy engedi-e.
   audio_start_playback(g_current_track.c_str());
 
-  // VÉDELEM: amíg a lejátszás ténylegesen el nem indul (audio_is_running==true),
-  // ne indítsunk új tracket. Különben a protocol_loop gyorsan végigpörgeti
-  // a random poolt, és a blokk nagy része csend lesz.
   g_waiting_audio_start    = true;
   g_waiting_audio_start_ms = millis();
   return true;
 }
 
-// Egyszerű állapotüzenet UI-ra
+// Push a status message to the UI and serial log.
 static void protocol_apply_state(const String& msg, int remaining_sec = 0) {
   proto_log(msg);
   ui_update_training_status(msg, remaining_sec);
 }
-
 
 static void apply_session_audio_from_plan(const AitClient& client, const TrainingLog& log, uint8_t blockNo) {
   if (blockNo < 1 || blockNo > 20) return;
@@ -309,22 +284,18 @@ static void apply_session_audio_from_plan(const AitClient& client, const Trainin
 
   const Session& s = client.sessions[idx];
 
-  // Notch szűrők (DSP később; jelenleg az audio modul csak tárolja az állapotot)
   bool filters[6];
   for (int i = 0; i < 6; ++i) filters[i] = s.f[i];
   audio_set_notch_filters(filters);
 
-  // dB célérték + globális offset (log.volume_offset_db_x10)
   float off = (float)log.volume_offset_db_x10 / 10.0f;
   float dbL = s.vl + off;
   float dbR = s.vr + off;
 
-  // cache for UI (1..40 dB-skála)
   g_last_vol_db_valid = true;
   g_last_vol_db_l = dbL;
   g_last_vol_db_r = dbR;
 
-  // dB -> % (kalibrációs görbe alapján; ha nincs: 40..85 dB → 0..100%)
   float pLf = state_db_to_percent(dbL);
   float pRf = state_db_to_percent(dbR);
 
@@ -364,14 +335,11 @@ void protocol_begin() {
   g_pool_exhausted_logged  = false;
 }
 
-// Fő állapotgép – blokkidő visszaszámlálás + több track egymás után egy blokkban.
 void protocol_loop() {
   if (!g_session_active) return;
 
   uint32_t now_ms      = millis();
 
-  // Biztonsági szabály: ha lejátszás közben kihúzzák a fejhallgatót,
-  // azonnal PAUSE módba váltunk (zene megáll + idő megáll).
   if (g_proto_state == STATE_PLAYING && !audio_headphone_inserted()) {
     audio_pause_playback();
     g_pause_started_ms = now_ms;
@@ -381,20 +349,13 @@ void protocol_loop() {
   uint32_t elapsed_sec = protocol_get_elapsed_sec(now_ms);
   int remaining        = SESSION_BLOCKLEN_SEC - (int)elapsed_sec;
   if (remaining < 0) remaining = 0;
-// Track váltás:
-  // - Indításkor várunk, amíg az audio ténylegesen elindul (különben queue-flood).
-  // - Track-véget kizárólag az audio modul "természetes vége" eseményéből vesszük
-  //   (STOP/PAUSE/RESUME nem számít, így PAUSE után nem ugrik a következő számra).
   const bool running_now = audio_is_running();
 
   if (elapsed_sec < (uint32_t)SESSION_BLOCKLEN_SEC) {
     if (g_waiting_audio_start) {
       if (running_now) {
-        // Lejátszás elindult -> innentől track-end eseményt figyelünk.
         g_waiting_audio_start = false;
       } else {
-        // Ha 8 másodpercen belül sem indult el, próbáljuk újra UGYANAZT a tracket
-        // (nem fogyasztunk új elemet a random poolból).
         const uint32_t START_TIMEOUT_MS = 8000;
         if (now_ms - g_waiting_audio_start_ms > START_TIMEOUT_MS) {
           proto_log(String("Audio start timeout, ujraprobaljuk: ") + g_current_track);
@@ -403,7 +364,6 @@ void protocol_loop() {
         }
       }
     } else if (g_proto_state == STATE_PLAYING) {
-      // Track vége esemény (csak természetes vég)
       if (audio_take_track_ended_event()) {
         proto_log("Aktiv blokk alatt a track befejezodott, uj zene inditasa...");
         if (!start_next_track_in_block()) {
@@ -418,19 +378,15 @@ void protocol_loop() {
 
   g_prev_audio_running = running_now;
 
-
-  // UI frissítés (status + hátralévő idő)
   String status;
   if (g_proto_state == STATE_PAUSED) status = String(g_session_block_num) + ". trening szunet";
   else status = String(g_session_block_num) + ". trening folyamatban";
   ui_update_training_status(status, remaining);
 
-  // Blokk vége
   if (elapsed_sec >= (uint32_t)SESSION_BLOCKLEN_SEC) {
     proto_log("Blokk lejart, leallitas.");
     audio_stop_playback();
 
-    // --- A) Log frissítése CSAK a blokk befejezésekor ---
     {
       if (g_session_client_id.length() > 0 && g_session_block_num > 0) {
         TrainingLog log;
@@ -438,7 +394,6 @@ void protocol_loop() {
 
         time_t end_ts = get_current_timestamp();
         if (!is_time_ready(end_ts)) {
-          // Ha épp nincs idő, inkább ne rontsuk el a logot – marad a régi.
           proto_log("WARNING: ido nem elerheto, log nem frissul a blokk vegen.");
         } else {
           time_t end_day = strip_to_local_day(end_ts);
@@ -457,7 +412,6 @@ void protocol_loop() {
       }
     }
 
-    // 3) Záró prompt a hangszórón (...)
     {
       const int b = g_session_block_num;
       const char* wav = nullptr;
@@ -465,7 +419,6 @@ void protocol_loop() {
       else if (b % 2 == 1) wav = "/prompts/first_hearing_done_hu.wav";
       else wav = "/prompts/today_done_hu.wav";
 
-      // Adjunk egy picit időt a fejhallgatós I2S/codec leállásnak.
       delay(50);
       proto_log(String("Zaro prompt (SPEAKER): ") + wav);
       (void)prompt_play_wav_from_sd(wav);
@@ -487,11 +440,9 @@ void protocol_loop() {
   }
 }
 
-// Play gomb (érintés) / tréning indítása
 void protocol_handle_play() {
   proto_log("protocol_handle_play() hivva");
 
-  // A) Szabályok: napi max 2 blokk, blokkok között min. 3 óra.
   int waitSec = 0;
   int nextBlockChecked = 0;
   ProtoStartGate gate = protocol_check_start_gate(&waitSec, &nextBlockChecked);
@@ -516,7 +467,6 @@ void protocol_handle_play() {
     return;
   }
 
-  // Aktív kliens kell
   int idx = state_get_active_client_idx();
   if (idx < 0) {
     protocol_apply_state("Nincs aktiv kliens!", 0);
@@ -529,7 +479,6 @@ void protocol_handle_play() {
     return;
   }
 
-  // Tréning log betöltése
   TrainingLog log;
   state_load_training_log(client.id, log);
 
@@ -540,7 +489,6 @@ void protocol_handle_play() {
     return;
   }
 
-  // Zene lista frissítése, majd az adott blokkhoz random pool felépítése
   if (!refresh_music_list_from_sd()) {
     protocol_apply_state("Nincs lejatszhato fajl a /musics alatt.", 0);
     return;
@@ -551,9 +499,6 @@ void protocol_handle_play() {
     return;
   }
 
-  // 1) Nyitó prompt a beépített hangszórón.
-  // A prompt lejátszó a speaker erősítőt bekapcsolja, majd a lejátszás végén lekapcsolja,
-  // így a zene közben a hangszóró néma marad (ne sisteregjen).
   {
     const char* p = "/prompts/training_start_hu.wav";
     Serial.printf("[PROMPT] Lejátszás (SPEAKER): %s\n", p);
@@ -562,40 +507,31 @@ void protocol_handle_play() {
     }
   }
 
-  // 2) A zene kizárólag a fejhallgatón szóljon.
-  //    (Ezzel együtt az I2S pinout is visszaáll a modulra.)
   audio_set_dac_output(AUDIO_DAC_OUT_HEADPHONE);
 
-  // 2/a) Hangerő + szűrők a tréningterv alapján (csatornánként)
   apply_session_audio_from_plan(client, log, nextBlock);
 
-
-  // Első track indítása ebben a blokkban
   if (!start_next_track_in_block()) {
     protocol_apply_state("Nem sikerult zenet inditani.", 0);
     return;
   }
 
   proto_log(String("Blokk ") + String(nextBlock) + " elindult.");
-  // Napló frissítése CSAK a blokk végén történik (protocol_loop).
 
-  // Belső állapot beállítása
   g_session_active    = true;
   g_session_block_num = nextBlock;
   g_session_client_id = client.id;
   g_session_start_ms  = millis();
   g_proto_state       = STATE_PLAYING;
 
-  
   g_pause_started_ms = 0;
   g_pause_accum_ms   = 0;
-// Indításkori státusz – itt már 30 perc a visszaszámláló
   String status = String(nextBlock) + ". trening elinditva";
   protocol_apply_state(status, SESSION_BLOCKLEN_SEC);
 }
 
-// Pause/Resume – tréning közben csak a zene álljon meg, és onnan folytassuk.
-// (A számláló pause alatt nem fogy.)
+// Pause/resume only affects music playback and block timing.
+
 void protocol_handle_pause() {
   if (!g_session_active) return;
 
@@ -605,7 +541,6 @@ void protocol_handle_pause() {
   if (g_proto_state == STATE_PLAYING) {
     proto_log("PAUSE: zene szunet");
     audio_pause_playback();
-    // Sorrend: előbb ténylegesen PAUSE állapotba kerülünk (F), utána jöhet a (H) beep.
     const uint32_t WAIT_AUDIO_PAUSE_MS = 250;
     uint32_t t0 = millis();
     while (!audio_is_paused() && (millis() - t0) < WAIT_AUDIO_PAUSE_MS) {
@@ -621,19 +556,16 @@ void protocol_handle_pause() {
     proto_log("RESUME: zene folytatas");
     audio_resume_playback();
     g_proto_state = STATE_PLAYING;
-    // Pause idő összesítése: a blokk ideje pause alatt nem fogy.
     if (g_pause_started_ms != 0 && now_ms >= g_pause_started_ms) {
       g_pause_accum_ms += (now_ms - g_pause_started_ms);
     }
     g_pause_started_ms = 0;
-    // UI-t rögtön frissítjük (a protocol_loop majd felülírja a következő tickben)
     protocol_apply_state(String(g_session_block_num) + ". trening folytatva", remaining);
     return;
   }
 }
 
-
-// Egyszerű kliens-váltó: ciklikusan léptetjük az aktív klienst.
+// Cycle through configured clients.
 void protocol_handle_next_client() {
   size_t cnt = state_get_client_count();
   if (cnt == 0) {
@@ -655,20 +587,17 @@ void protocol_handle_next_client() {
   }
 }
 
-// --- Hangerő delta update (UI-ból hívható, ±0.1 dB egységekben) ---
+// Adjust per-client volume offset in 0.1 dB steps.
 void protocol_adjust_volume_offset(int dB_delta_x10) {
-  // Aktív kliens lekérése
   int idx = state_get_active_client_idx();
   if (idx < 0) return;
 
   AitClient client;
   if (!state_get_client(idx, client)) return;
 
-  // Jelenlegi log beolvasása
   TrainingLog log;
   state_load_training_log(client.id, log);
 
-  // Új offset kiszámítása, ±10 dB tartományra korlátozva
   int newval = log.volume_offset_db_x10 + dB_delta_x10;
   if (newval > 100)  newval = 100;   // +10.0 dB
   if (newval < -100) newval = -100;  // -10.0 dB
@@ -676,31 +605,25 @@ void protocol_adjust_volume_offset(int dB_delta_x10) {
   log.volume_offset_db_x10 = newval;
   state_save_training_log(client.id, log);
 
-  // Szép szöveg az UI-nak / lognak
   float delta_db = newval / 10.0f;
   String msg = String("Hangero eltolas: ") + String(delta_db, 1) + " dB";
 
-  // Tréning közben NE ugorjon vissza 30:00-ra a számláló:
   int remaining = 0;
   if (g_session_active) {
     remaining = protocol_calc_remaining_sec(millis());
   }
   protocol_apply_state(msg, remaining);
 
-  // Ha fut tréning blokk, a hangerőt AZONNAL állítsuk át.
-  // (A block-hoz tartozó tervet újraszámoljuk az új off= értékkel,
-  // és az audio modul gain-je frissül.)
   if (g_session_active && g_session_block_num >= 1 && g_session_block_num <= 20) {
     apply_session_audio_from_plan(client, log, (uint8_t)g_session_block_num);
   }
 }
 
 void protocol_update_state() {
-  // Jelenleg nincs bonyolult állapot-szinkron – teszt üzem miatt.
   proto_log("protocol_update_state() hivva");
 }
 
-// --- Volume UI helpers ---
+// Volume UI helpers.
 
 bool protocol_get_current_volume_percent_lr(uint8_t* outL, uint8_t* outR) {
   if (!g_last_vol_valid) return false;
@@ -710,7 +633,6 @@ bool protocol_get_current_volume_percent_lr(uint8_t* outL, uint8_t* outR) {
 }
 
 static uint8_t db_to_40(float db) {
-  // 1..40 skála: 1 => 46 dB, 40 => 85 dB (step = round(db) - 45)
   if (!isfinite(db)) return 0;
   int step = (int)lroundf(db) - 45;
   if (step < 1) step = 1;
@@ -724,13 +646,12 @@ uint8_t protocol_get_current_volume_40() {
   return db_to_40(m);
 }
 
-// --- Master volume UI (1..40) ---
+// Master volume UI mapping (1..40).
 void protocol_set_master_volume_40(uint8_t v40) {
   if (v40 < 1) v40 = 1;
   if (v40 > 40) v40 = 40;
 
   if (!g_session_active || g_session_block_num < 1 || g_session_block_num > 20) {
-    // UI szerint tréning közben használjuk; ha nincs aktív blokk, nem állítunk.
     return;
   }
 
@@ -750,13 +671,11 @@ void protocol_set_master_volume_40(uint8_t v40) {
 
   int new_off_x10 = (int)lroundf(off * 10.0f);
   log.volume_offset_db_x10 = (int16_t)new_off_x10;
-    // DEFERRED: save only when the UI volume overlay disappears
+      // Persist only when the UI volume overlay is closed.
     g_pending_vol_dirty = true;
     g_pending_vol_client_id = client.id;
     g_pending_vol_off_x10 = (int16_t)new_off_x10;
 
-
-  // Azonnali érvényesítés
   apply_session_audio_from_plan(client, log, (uint8_t)g_session_block_num);
 
   Serial.printf("[PROTO] master volume set: v40=%u => target %.1f dB, base %.1f dB, off %.1f dB (x10=%d)\n",
@@ -784,9 +703,6 @@ static int seconds_until_tomorrow_local(time_t now) {
   if (tmr <= now) return 0;
   return (int)difftime(tmr, now);
 }
-
-
-
 
 void protocol_commit_pending_volume() {
   if (!g_pending_vol_dirty) return;

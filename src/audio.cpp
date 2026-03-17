@@ -1,8 +1,9 @@
 #include "audio.h"
 #include "audio_commands.h"
 
-
-// --- Anti-clipping soft limiter ---
+// -----------------------------------------------------------------------------
+// Soft limiter
+// -----------------------------------------------------------------------------
 static inline float softclip_approx(float x) {
   const float a = fabsf(x);
   return (a < 1e-6f) ? x : (x / (1.0f + a));
@@ -17,47 +18,45 @@ static inline float softclip_approx(float x) {
 
 #include <esp_system.h>
 
-// ESP8266Audio (ESP32-n is használható)
+// ESP8266Audio is also usable on ESP32.
 #include <AudioFileSourceSD.h>
 #include <AudioGeneratorWAV.h>
 #include <AudioGeneratorMP3.h>
 #include <AudioOutputI2S.h>
 
-// ES8388 (Module-Audio / Core2 jellegű felépítés)
+// ES8388 codec driver for the Module Audio / Core2 style setup.
 #include "es8388.hpp"
 
 #include "freertos/FreeRTOS.h"
 #include "freertos/queue.h"
 #include "freertos/semphr.h"
 static volatile bool g_music_playback_active = false;
-// A queue-t a main.cpp hozza létre.
+// The command queue is created in main.cpp.
 extern QueueHandle_t audioCommandQueue;
 
 static constexpr int SYS_I2C_SDA_PIN = 21;
 static constexpr int SYS_I2C_SCL_PIN = 22;
 
-// I2S pinout ES8388-alapú jack modulhoz (pl. M5Stack Module Audio):
-// BCK=19, LRCK=27, DOUT=2, DIN=34, MCLK=0.
-// Megjegyzés: az ESP8266Audio AudioOutputI2S csak a BCK/LRCK/DOUT-ot állítja.
-// Forrás: M5Stack m5-docs Module Audio Arduino Tutorial.
+// I2S pinout for the external ES8388-based audio module.
+// BCK=19, LRCK=27, DOUT=2. ESP8266Audio configures these output pins.
 static constexpr int SYS_I2S_BCK_PIN  = 19;
 static constexpr int SYS_I2S_LRCK_PIN = 27;
 static constexpr int SYS_I2S_DOUT_PIN = 2;
 
-// Core2 beépített hangszóró I2S pinout (fix: speaker=12/0/2)
+// Core2 built-in speaker I2S pinout.
 static constexpr int SPK_I2S_BCK_PIN  = 12;
 static constexpr int SPK_I2S_LRCK_PIN = 0;
 static constexpr int SPK_I2S_DOUT_PIN = 2;
 
 // -----------------------------------------------------------------------------
-// I2C védelem + jack státusz cache
-//  - több taskból érkező Wire hívások ütközése (Error 263) ellen
-//  - ha az I2C olvasás elhasal, a legutóbbi ismert jack státuszt tartjuk meg
+// I2C protection and cached headphone state
+// - serialize Wire access across tasks
+// - keep the last known jack state if a read fails
 // -----------------------------------------------------------------------------
 static SemaphoreHandle_t g_i2c_mutex = nullptr;
 
 static inline bool i2c_lock(uint32_t timeout_ms = 50) {
-  if (!g_i2c_mutex) return true; // ha még nincs, ne álljunk meg
+  if (!g_i2c_mutex) return true;
   return xSemaphoreTake(g_i2c_mutex, pdMS_TO_TICKS(timeout_ms)) == pdTRUE;
 }
 
@@ -69,7 +68,7 @@ static bool g_hp_cached = false;
 static uint32_t g_hp_cached_ms = 0;
 static constexpr uint32_t HP_CACHE_MS = 300;
 
-// AXP192 speaker amp engedélyezés (Core2 beépített hangszóró)
+// AXP192 speaker amplifier control for the Core2 internal speaker.
 static bool g_spk_amp_on = false;
 static bool g_spk_amp_known = false; // csak akkor igaz, ha az utolsó AXP írás biztosan sikerült
 static constexpr uint8_t AXP_ADDR = 0x34;
@@ -99,28 +98,26 @@ static bool axp_write_u8(uint8_t reg, uint8_t val) {
   return err == 0;
 }
 
-// FONTOS: ne legyen globális ES8388 példány, mert egyes driverek a konstruktorban
-// I2C-t inicializálnak (0,0 pin esetén ez hibát okozhat már a setup() előtt).
+// Keep the ES8388 instance dynamic. Some drivers touch I2C in the constructor,
+// which is unsafe before the platform is initialized.
 static ES8388* g_es8388 = nullptr;
 
-// --- Codec / kimenet állapot ---
+// Codec and output routing state.
 static bool    g_codec_ready = false;
 static uint8_t g_dac_mask    = AUDIO_DAC_OUT_NONE;
 
-// Lejátszás állapotjelzők. Ezeket több alrész használja (pl. alternáló szűrő tick),
-// ezért a definíciójuknak a hivatkozások előtt kell szerepelnie.
+// Playback flags used by multiple helper paths.
 static volatile bool g_running = false;
 static volatile bool g_paused  = false;
 
-// I2S pinout nyilvántartás: HEADPHONE (Audio Module) vs SPEAKER (Core2 beépített)
+// Active I2S pinout selection: HEADPHONE vs SPEAKER.
 static uint8_t g_i2s_pinout_mask = AUDIO_DAC_OUT_NONE;
 
-
 // -----------------------------------------------------------------------------
-// AudioOutputI2S kiegészítés: csatornánkénti (bal/jobb) szorzó a mintákra.
-// A globális gain-t a base AudioOutputI2S (SetGain) kezeli, erre jön rá a per-channel szorzó.
+// AudioOutputI2S extension with per-channel multipliers.
+// Global gain is handled by the base class; left/right scaling is applied here.
 // -----------------------------------------------------------------------------
-// Kalibrációs/tréning segéd: fehérzaj esetén erőltetett szimmetria (dual-mono)
+// Force dual-mono for calibration/test noise.
 static volatile bool g_force_dual_mono = false;
 
 // -----------------------------------------------------------------------------
@@ -249,7 +246,6 @@ static inline void alt_filter_tick(uint32_t now_ms) {
 
 // -----------------------------------------------------------------------------
 
-
 class AudioOutputI2S_LR : public AudioOutputI2S {
  public:
   using AudioOutputI2S::AudioOutputI2S;
@@ -261,8 +257,7 @@ class AudioOutputI2S_LR : public AudioOutputI2S {
   }
 
   virtual bool ConsumeSample(int16_t sample[2]) override {
-    // Kalibrációs fehérzaj esetén erőltetett szimmetria (dual-mono).
-    // A cél: a zaj ne "húzzon" balra/jobbra sem mono WAV, sem L/R gain eltérés miatt.
+    // Force symmetric playback for calibration noise.
     if (g_force_dual_mono) {
       const float m = (_mulL + _mulR) * 0.5f;
       int32_t mono = (int32_t)lrintf((float)sample[0] * m);
@@ -276,7 +271,7 @@ class AudioOutputI2S_LR : public AudioOutputI2S {
     float lf = (float)sample[0] * _mulL;
     float rf = (float)sample[1] * _mulR;
 
-    // Optional Berard-style alternating filtering (LP/HP @2kHz) for music.
+    // Optional alternating LP/HP filtering for music playback.
     if (g_alt_filter_enabled && g_alt_filter_ready) {
       // Smooth crossfade when switching modes to avoid clicks.
       if (g_fmix_step != 0.0f) {
@@ -298,8 +293,7 @@ class AudioOutputI2S_LR : public AudioOutputI2S {
       rf = lpR * mixLP + hpR * mixHP;
     }
 
-
-    // Headroom + soft limit to reduce crackle on loud peaks (clipping).
+    // Keep digital headroom and apply a soft limiter on peaks.
     constexpr float HEADROOM = 0.85f;  // keep some digital headroom
     lf *= HEADROOM;
     rf *= HEADROOM;
@@ -319,14 +313,14 @@ class AudioOutputI2S_LR : public AudioOutputI2S {
   float _mulR = 1.0f;
 };
 
-static AudioOutputI2S_LR* g_i2s = nullptr;  // must be declared before pinout switching
+static AudioOutputI2S_LR* g_i2s = nullptr;
 static void i2s_set_pinout_for_mask(uint8_t mask) {
   if (!g_i2s) return;
 
-  // Csak akkor kell váltani, ha tényleg változott.
+  // Only switch when the target pinout actually changes.
   if (g_i2s_pinout_mask == mask) return;
 
-  // SPEAKER -> Core2 belső I2S pinout; minden más -> Audio Module (HEADPHONE)
+  // SPEAKER uses the Core2 internal speaker pinout; everything else uses the audio module.
   if (mask == AUDIO_DAC_OUT_SPEAKER) {
     Serial.printf("[AUDIO] I2S pinout -> SPEAKER (%d/%d/%d)\n", SPK_I2S_BCK_PIN, SPK_I2S_LRCK_PIN, SPK_I2S_DOUT_PIN);
     g_i2s->SetPinout(SPK_I2S_BCK_PIN, SPK_I2S_LRCK_PIN, SPK_I2S_DOUT_PIN);
@@ -342,10 +336,9 @@ static void i2s_set_pinout_for_mask(uint8_t mask) {
 static AudioFileSourceSD* g_file = nullptr;
 static AudioGenerator*    g_dec  = nullptr;
 
-
 static AudioOutputType g_output_type = OUTPUT_I2S;
 
-// Hangerő (log alapján): 20%->0.0158; 48%->0.0676; 90%->0.5957
+// Gain defaults derived from the current calibration curve.
 static float g_gain = 0.0676f; // default ~48%
 static float g_lr_mul_l = 1.0f;
 static float g_lr_mul_r = 1.0f;
@@ -355,14 +348,12 @@ static inline float percent_to_gain(uint8_t p) {
   return powf(10.0f, -2.251f * (1.0f - x));
 }
 
-
-// Track-ended flag
+// Track end event flag.
 static volatile bool g_track_ended = false;
 static char g_now_path[AUDIO_CMD_PATH_MAX] = {0};
 
-// If the SD read / decoder fails mid-track, we must NOT raise a normal "track ended"
-// event because that makes the protocol advance to the next track (appears as a track jump).
-// Instead: retry the SAME track a couple of times.
+// Retry bookkeeping for decoder failures. A mid-track decode error should not be
+// treated as a normal track end unless the demo-safe logic explicitly wants that.
 static bool     g_retry_pending = false;
 static uint32_t g_retry_due_ms  = 0;
 static uint8_t  g_retry_count   = 0;
@@ -370,14 +361,13 @@ static uint8_t  g_retry_count   = 0;
 static constexpr uint8_t  AUDIO_DECODE_RETRY_MAX = 2;     // total retries after the initial failure
 static constexpr uint32_t AUDIO_DECODE_RETRY_DELAY_MS = 700;
 
-// Notch filter állapot (DSP későbbi lépés)
+// Latched notch filter state. DSP integration is still partial.
 static bool g_notch_filters[6] = {false, false, false, false, false, false};
 
-// SD kártya (Core2)
 // -----------------------------------------------------------------------------
-// A régi stabil firmware explicit SD.begin()-t használt. A V3 stabilizálásban
-// ez kimaradt, ezért a /musics nem volt elérhető.
-// Core2 tipikus pinout: SCK=18, MISO=38, MOSI=23, CS=4.
+// SD card support
+// Core2 SPI pinout: SCK=18, MISO=38, MOSI=23, CS=4.
+// -----------------------------------------------------------------------------
 static bool g_sd_ok = false;
 
 bool audio_sd_is_mounted() {
@@ -388,7 +378,7 @@ bool audio_sd_is_mounted() {
 bool audio_sd_begin() {
   if (audio_sd_is_mounted()) return true;
 
-  // SD SPI init (idempotens)
+  // Idempotent SPI init for the SD card.
   constexpr int SD_SCK  = 18;
   constexpr int SD_MISO = 38;
   constexpr int SD_MOSI = 23;
@@ -396,7 +386,7 @@ bool audio_sd_begin() {
 
   SPI.begin(SD_SCK, SD_MISO, SD_MOSI, SD_CS);
 
-  // 25 MHz jó kompromisszum Core2-n
+  // 25 MHz is a practical compromise on Core2.
   if (!SD.begin(SD_CS, SPI, 25000000)) {
     Serial.println("[AUDIO] SD.begin FAIL");
     g_sd_ok = false;
@@ -415,22 +405,18 @@ bool audio_sd_begin() {
 }
 
 // -----------------------------------------------------------------------------
-// AXP192 (hangszóró erősítő EN - GPIO2)
-// Core2: AXP192 addr: 0x34, GPIO2 output control: 0x94, bit2
+// AXP192 speaker amplifier control
+// Core2: register 0x94, bit2
 // -----------------------------------------------------------------------------
 static void axp192_speaker_en(bool enable)
 {
-  // Core2: AXP192 reg 0x94 bit2 (0x04) -> speaker amp enable.
-  // E nélkül a beépített hangszóró jellemzően néma.
-  // Fontos: az I2C (AXP) tranzakció időnként elhasalhat (pl. Error 263).
-  // Ilyenkor nem szabad "elhinni", hogy átállt az állapot, mert később
-  // nem próbáljuk újra, és a hangszóró erősítő beragadhat ON állapotban
-  // -> sistergés a fejhallgatós lejátszás közben.
+  // Do not trust the cached state after a failed I2C transaction.
+  // If a write fails, keep the state as unknown so the next route change retries it.
   if (g_spk_amp_known && (enable == g_spk_amp_on)) return;
 
   uint8_t v = 0;
   if (!axp_read_u8(AXP_REG_SPK, v)) {
-    // ha nem tudjuk olvasni, akkor próbáljuk vakon írni a kívánt állapotot
+    // If the read fails, attempt a blind write of the requested state.
     uint8_t nv = enable ? AXP_SPK_BIT : 0;
     if (axp_write_u8(AXP_REG_SPK, nv)) {
       g_spk_amp_on = enable;
@@ -458,14 +444,11 @@ static void axp192_speaker_en(bool enable)
   delay(3);
 }
 
-
 // -----------------------------------------------------------------------------
-// ES8388 DAC kimenet
+// ES8388 DAC output routing
+// Headphones are on OUT1, the internal speaker uses OUT2 with the AXP amp enabled.
+// The driver has no DAC_OUTPUT_NONE, so NONE is emulated with OUT2 + speaker amp OFF.
 // -----------------------------------------------------------------------------
-// Megjegyzés: a M5Core2-ben a fejhallgató tipikusan az ES8388 OUT1-en lóg,
-// a beépített hangszóró pedig OUT2-n (AXP192 amp engedélyezéssel).
-// A használt ES8388 driverben nincs DAC_OUTPUT_NONE, ezért a "NONE"-t úgy
-// valósítjuk meg, hogy az OUT2-t választjuk, de az erősítőt kikapcsoljuk.
 static uint8_t g_dac_route = AUDIO_DAC_OUT_NONE;
 static bool    g_codec_muted = false;
 
@@ -473,40 +456,22 @@ static void apply_dac_output_hw(uint8_t mask)
 {
   if (!g_codec_ready || !g_es8388) return;
 
-  // IMPORTANT:
-  // ES8388 is configured over I2C. Runtime I2C glitches (we have seen Wire
-  // Error 263) can leave L/R related registers out-of-sync (e.g. only one
-  // channel volume updated, or output route partially applied). This is the
-  // root cause of the "one side much louder" instability.
-  //
-  // Strategy here:
-  //  1) Serialize ALL ES8388 writes with the global I2C mutex.
-  //  2) Minimize repeated writes (only apply when a value actually changes).
-  //  3) When we must write, retry a few times.
+  // ES8388 runtime writes are serialized and retried to avoid partial I2C updates.
   static uint8_t s_last_mask_for_codec = 0xFF;
   static uint8_t s_last_dacVol = 0xFF;
 
-  // Gain staging / max headroom:
-  // - Fejhallgató (OUT1): engedjük a codec DAC-ját közel maximumra, hogy a 85 dB SPL
-  //   kalibráció elérhető legyen.
-  // - Hangszóró (OUT2): maradjon konzervatívabb.
-  // Megjegyzés: a setDACVolume() a használt ES8388 driverben 0..100 skálát vár.
+  // Headphone playback is allowed to run hotter than the internal speaker path.
+  // The ES8388 driver expects a 0..100 DAC volume range.
   uint8_t dacVol = 60;
   if (mask == AUDIO_DAC_OUT_HEADPHONE) dacVol = 80;  // reduced to avoid analog clipping at loud peaks
   else if (mask == AUDIO_DAC_OUT_SPEAKER) dacVol = 60;
   else if (mask == AUDIO_DAC_OUT_ALL) dacVol = 80;
   else dacVol = 60; // NONE
 
-  // A DAC útvonalváltás önmagában kevés: a fizikai I2S pinout-ot is
-  // át kell kapcsolni a megfelelő csatlakozóra.
+  // Route changes must update both the codec output and the physical I2S pinout.
   i2s_set_pinout_for_mask(mask);
 
-  // ALAPELV: egyszerre csak az egyik legyen aktív
-  // - HEADPHONE -> OUT1
-  // - SPEAKER   -> OUT2
-  // - NONE      -> NONE
-  // - ALL       -> ALL (debug)
-  // ES8388 writes under I2C mutex + retry.
+  // Only one physical route should be active at a time, except ALL for debug.
   i2c_lock();
 
   // Apply DAC volume only if needed (avoids unnecessary I2C writes).
@@ -539,7 +504,7 @@ static void apply_dac_output_hw(uint8_t mask)
       out = DAC_OUTPUT_OUT2;
       speaker_en = false;
     }
-    // Speaker amp enable is not I2C, but keep it consistent with route.
+    // Keep the speaker amplifier consistent with the selected codec route.
     axp192_speaker_en(speaker_en);
 
     for (int attempt = 0; attempt < 3; attempt++) {
@@ -556,13 +521,13 @@ static void apply_dac_output_hw(uint8_t mask)
 
 static void apply_dac_output(uint8_t mask)
 {
-  // Ez a publikus "route" – mute esetén megőrizzük, és csak hardveresen némítunk.
+  // Preserve the logical route even when the codec is temporarily muted.
   g_dac_route = mask;
   g_dac_mask  = mask;
   apply_dac_output_hw(g_codec_muted ? AUDIO_DAC_OUT_NONE : mask);
 }
 
-// ---- segéd: kiterjesztés ----
+// Case-insensitive suffix helper.
 static bool ends_with_ci(const char* s, const char* suf)
 {
   if (!s || !suf) return false;
@@ -627,33 +592,32 @@ static void start_playback_internal(const char* path)
 {
   // Make sure internal speaker amp is off to avoid hiss during headphone playback
   M5.Speaker.end();
-  // debug: mentsük el, mi az aktuális track (logoláshoz)
+    // Keep the current track path for logs and retry handling.
   strncpy(g_now_path, path, sizeof(g_now_path) - 1);
   g_now_path[sizeof(g_now_path) - 1] = 0;
   cleanup_decoder();
   ensure_i2s_output();
 
-  // SD kártya mount – különben SD.exists / AudioFileSourceSD elhasal.
+  // Ensure the SD card is mounted before touching file paths.
   audio_sd_begin();
 
-  // V3: a zene csak vezetékes fejhallgatón menjen.
+  // Music playback is allowed only with a wired headphone attached.
   if (!path_is_prompts(path) && !audio_headphone_inserted()) {
     Serial.println("[AUDIO] Nincs vezetékes fejhallgató -> zene tiltva");
     apply_dac_output(AUDIO_DAC_OUT_NONE);
     return;
   }
 
-  // Kalibrációs fehérzaj: legyen garantáltan szimmetrikus (dual-mono),
-  // hogy mono WAV, rosszul exportált stereo, vagy maradék L/R gain különbség se húzza el.
+  // Force dual-mono for calibration and test noise files.
   g_force_dual_mono = path_is_testnoise(path);
 
-  // prompts -> hangszóró (OUT2), minden más -> fejhallgató (OUT1)
+  // Prompts go to the speaker path, everything else goes to headphones.
   if (path_is_prompts(path)) {
     apply_dac_output(AUDIO_DAC_OUT_SPEAKER);
   } else {
     apply_dac_output(AUDIO_DAC_OUT_HEADPHONE);
   }
-    // Tréningzene állapotjelző
+  // Training music activity flag.
   g_music_playback_active = (!path_is_prompts(path) && !path_is_testnoise(path));
 
   if (!SD.exists(path)) {
@@ -676,7 +640,7 @@ static void start_playback_internal(const char* path)
     g_music_playback_active = false;
   }
 
-  // fade-in: először 0 gain, majd pár lépésben fel
+  // Start muted, then fade in quickly to reduce pops.
   g_i2s->SetGain(0.0f);
 
   if (!g_dec->begin(g_file, g_i2s)) {
@@ -690,13 +654,13 @@ static void start_playback_internal(const char* path)
   g_paused  = false;
   g_track_ended = false;
 
-  // Start alternating LP/HP filtering only for music (not for prompts).
+  // Start alternating filtering only for music playback, not for prompts.
   if (!path_is_prompts(path) && g_alt_filter_enabled && g_alt_filter_ready) {
     alt_filter_reset_states();
     alt_filter_schedule_first(millis());
   }
 
-  // nagyon gyors fade-in (pop/pukkanás ellen)
+  // Very short fade-in to suppress startup pops.
   const int steps = 10;
   for (int i = 1; i <= steps; i++) {
     float gg = g_gain * (float)i / (float)steps;
@@ -736,7 +700,7 @@ static void stop_internal()
 
 void audio_setup()
 {
-  // Ensure internal speaker is OFF; prompts use M5.Speaker separately.
+  // Keep the internal speaker path off during normal audio init.
   M5.Speaker.end();
   Serial.println("[AUDIO] audio_setup()");
 
@@ -744,8 +708,7 @@ void audio_setup()
     g_i2c_mutex = xSemaphoreCreateMutex();
   }
 
-  // SD mount korán: a /musics listázás és a lejátszás is ezt használja.
-  // Ha nincs SD, a protokoll majd jelez.
+  // Mount SD early so playback and track enumeration share the same state.
   audio_sd_begin();
 
   if (!g_es8388) {
@@ -763,21 +726,17 @@ void audio_setup()
   } else {
     Serial.println("[AUDIO] ES8388 init OK");
 
-    // Biztosítsuk, hogy a codec DAC-ja nincs lenémítva és 16bit/44.1k-hoz illeszkedik.
-    // (Több ES8388 driver alapból 0-s DAC volume-mal indul, ettől teljes néma lehet.)
-    // A függvénynevek a M5Stack Module-Audio ES8388 driverével kompatibilisek.
-    // 0..100 skála (driver függő). 60 elég hangos a debughoz, de még nem "max".
+    // Bring the codec to a known 16-bit / 44.1 kHz state and unmute the DAC path.
     g_es8388->setDACVolume(60);
     g_es8388->setADCVolume(100);
     g_es8388->setBitsSample(ES_MODULE_DAC, BIT_LENGTH_16BITS);
     g_es8388->setSampleRate(SAMPLE_RATE_44K);
   }
 
-  // induláskor legyen teljes csend
+  // Start with complete silence.
   apply_dac_output(AUDIO_DAC_OUT_NONE);
 
-  // Prepare alternating LP/HP filter coefficients (44.1 kHz, 2 kHz cutoff)
-  // and seed RNG for random switching intervals.
+  // Prepare alternating LP/HP filter coefficients and seed the random scheduler.
   alt_filter_init_coeffs_44100_2k();
   g_alt_filter_ready = true;
   randomSeed(esp_random());
@@ -791,11 +750,11 @@ void audioTask(void* pv)
   AudioCommand cmd;
 
   for (;;) {
-    // parancsok
+    // Commands
     while (audioCommandQueue && xQueueReceive(audioCommandQueue, &cmd, 0) == pdTRUE) {
       switch (cmd.type) {
         case CMD_PLAY:
-          // new track => reset retry state
+          // New track: reset retry state.
           g_retry_pending = false;
           g_retry_count = 0;
           start_playback_internal(cmd.path);
@@ -825,8 +784,7 @@ void audioTask(void* pv)
   uint8_t p = cmd.volume_percent;
   if (p > 100) p = 100;
 
-  // DEMO-SAFE HARD GUARD:
-  // tréningzene alatt 0..5% teljes tiltás
+  // Demo-safe guard: ignore 0..5% volume commands while training music is active.
   if (g_music_playback_active && p <= 5) {
     Serial.printf("[AUDIO] IGNORE volume %u%% while training music is active (%s)\n",
                   p, g_now_path);
@@ -880,12 +838,12 @@ void audioTask(void* pv)
           if (g_i2s && g_running && !g_paused) g_i2s->SetGain(g_gain);
         } break;
 
-case CMD_SET_NOTCH_FILTERS:
+        case CMD_SET_NOTCH_FILTERS:
           for (int i = 0; i < 6; ++i) g_notch_filters[i] = cmd.notch_filters[i];
           break;
 
         case CMD_RELEASE_OUTPUT:
-          // decoder már leállítva? akkor az I2S outputot is elengedjük
+          // Release the output object only when playback is already stopped.
           if (!g_running && g_i2s) {
             delete g_i2s;
             g_i2s = nullptr;
@@ -897,14 +855,12 @@ case CMD_SET_NOTCH_FILTERS:
       }
     }
 
-    // lejátszás loop
+    // Playback loop
     if (g_running && g_dec) {
       if (!g_paused) {
                 if (g_dec->isRunning()) {
           if (!g_dec->loop()) {
-            // DEMO-SAFE PATCH:
-            // ugyanazon track újrapróbálása helyett kezeljük track-végként,
-            // hogy a protocol a következő zenére tudjon váltani.
+            // Demo-safe behavior: treat decoder failure as track end.
             Serial.printf("[AUDIO] Decoder loop() FALSE -> treat as track end (%s)\n", g_now_path);
             g_dec->stop();
             cleanup_decoder();
@@ -915,7 +871,7 @@ case CMD_SET_NOTCH_FILTERS:
           }
         } else {
 
-          // natural end
+          // Natural end of track.
           Serial.printf("[AUDIO] Track vége (%s)\n", g_now_path);
           g_retry_count = 0;
           cleanup_decoder();
@@ -925,15 +881,15 @@ case CMD_SET_NOTCH_FILTERS:
       }
     }
 
-    // retry scheduler (same track)
+    // Retry scheduler for the same track.
     if (!g_running && g_retry_pending && (int32_t)(millis() - g_retry_due_ms) >= 0) {
       g_retry_pending = false;
       Serial.printf("[AUDIO] Retry start (%u) (%s)\n", (unsigned)g_retry_count, g_now_path);
-      // start with current gain & routing
+      // Restart with the current gain and route state.
       audio_start_playback(g_now_path);
     }
 
-    // Random LP/HP switching scheduler (software filter)
+    // Random LP/HP switching scheduler.
     alt_filter_tick(millis());
 
     vTaskDelay(pdMS_TO_TICKS(5));
@@ -1055,18 +1011,11 @@ bool audio_take_track_ended_event()
   return false;
 }
 
-// Fejhallgató jack detektálás a Module Audio STM32 (I2C 0x33) vezérlőn.
-// M5Stack M144 I2C protokoll szerint a 0x20 regiszter 0/1 értéket ad:
-//  0 = not inserted
-//  1 = inserted
-// (Régi/eltérő FW esetén előfordulhat bitmező is, ezért van fallback.)
+// Headphone jack detection via the Module Audio controller over I2C.
+// This function is still running in demo-safe mode and should be restored later.
 bool audio_headphone_inserted()
 {
-  // DEMO-SAFE PATCH:
-  // Holnapi bemutatóra a jack detect I2C olvasást teljesen kikapcsoljuk,
-  // mert a periodikus reg0x20 olvasás hozzájárulhat az I2C Error 263 hibához.
-  // A demo alatt vezetékes fejhallgatóval használjuk, ezért fixen "bedugva"
-  // állapotot adunk vissza.
+  // Demo-safe patch: always report headphone present.
 
   g_hp_cached = true;
   g_hp_cached_ms = millis();
@@ -1074,7 +1023,7 @@ bool audio_headphone_inserted()
 }
 
 // -----------------------------------------------------------------------------
-// Extra segédfüggvények (speaker amp / mute)
+// Extra helpers
 // -----------------------------------------------------------------------------
 
 bool audio_codec_ready() { return g_codec_ready; }
@@ -1088,6 +1037,6 @@ void audio_set_codec_mute(bool mute)
 
 void audio_set_speaker_amp(bool on)
 {
-  // Ha külön kell erőltetni, itt tudjuk.
+  // Force the internal speaker amplifier state when needed.
   axp192_speaker_en(on);
 }

@@ -1,25 +1,21 @@
-/**
- * @file protocol.h
- * @brief A terápiás protokoll állapotgépének definíciói.
- * Ez a modul a "rendszer agya".
- */
 #pragma once
+
 #include <stdint.h>
+
+// Main training states.
 #define STATE_IDLE    0
 #define STATE_READY   1
 #define STATE_PLAYING 2
 #define STATE_PAUSED  3
 
-// --- Életciklus ---
-void protocol_begin(); // Inicializálás
-void protocol_loop();  // Fő állapotgép, a main loop()-ból hívva
+void protocol_begin();
+void protocol_loop();
 
-// --- Eseménykezelők (UI-tól és más moduloktól érkező események) ---
+// Event entry points from UI and other modules.
 void protocol_handle_play();
 void protocol_handle_pause();
 
-// --- Tréning indíthatóság (A szabályokhoz) ---
-// A UI is ezt használja az ikon (PLAY / homokóra / figyelmeztetés) döntéséhez.
+// Start gate evaluation used by both protocol and UI.
 enum ProtoStartGate {
   PROTO_GATE_OK = 0,
   PROTO_GATE_NO_CLIENT,
@@ -30,36 +26,24 @@ enum ProtoStartGate {
   PROTO_GATE_TIME_NOT_READY,
 };
 
-// Kiszámolja, indítható-e MOST a következő blokk.
-// - out_wait_sec: ha PROTO_GATE_WAIT_3H, mennyi másodpercet kell még várni.
-// - out_next_block: a következő indítandó blokk sorszáma (1..20).
+// Determine whether the next block may start right now.
+// - out_wait_sec: remaining wait time for PROTO_GATE_WAIT_3H.
+// - out_next_block: next block index in the range 1..20.
 ProtoStartGate protocol_check_start_gate(int* out_wait_sec, int* out_next_block);
 
-// UI helper: true when a training session exists but is currently paused.
-// (Used for play/pause icon and touch logic.)
 bool protocol_is_session_paused();
-// True while a block is running or paused (i.e., session exists).
 bool protocol_is_session_active();
-void protocol_handle_next_client(); // Kliensváltás gomb
-void protocol_update_state(); // Kényszerített állapotfrissítés (pl. webes beállítás után)
+void protocol_handle_next_client();
+void protocol_update_state();
 
-// --- Hangerő (UI) ---
-// Régi API (dB offset), megtartva kompatibilitásból.
-// (±0.1 dB egységekben, itt ±10 = ±1.0 dB)
+// Legacy dB-offset API kept for compatibility.
 void protocol_adjust_volume_offset(int dB_delta_x10);
 
-// Új API: "master" hangerő állítás 1..40 skálán.
-// Értelmezés: 1 => 46 dB, 40 => 85 dB (1 lépés = 1 dB).
-// A beállítás a blokk vl/vr terv közti különbséget megőrzi: közös eltolást számol,
-// úgy, hogy a nagyobbik csatorna (max(vl,vr)) a cél dB-re kerüljön.
+// Master volume API using the 1..40 scale.
 void protocol_set_master_volume_40(uint8_t v40);
 void protocol_adjust_master_volume_40(int delta);
 
-// --- Volume UI helpers ---
-// Returns false if no valid volume was computed yet (e.g. before first session start).
-bool protocol_get_current_volume_percent_lr(uint8_t* outL, uint8_t* outR);
-// Returns the current max(L,R) volume mapped to 1..40 scale (0 if unavailable).
+// Volume UI helpers.
+bool    protocol_get_current_volume_percent_lr(uint8_t* outL, uint8_t* outR);
 uint8_t protocol_get_current_volume_40();
-// A master volume (dB offset) állítás log mentése csak akkor történjen, amikor a hangerő overlay eltűnik.
-void protocol_commit_pending_volume();
-
+void    protocol_commit_pending_volume();

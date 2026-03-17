@@ -1,10 +1,9 @@
 #pragma once
+
 #include <Arduino.h>
 #include <stdint.h>
 
-/**
- * Globális konfiguráció a /config.json-ból.
- */
+// Device-level configuration loaded from /config.json.
 struct DeviceConfig {
     String trainer_ssid;
     String trainer_pass;
@@ -18,33 +17,27 @@ struct DeviceConfig {
     String mqtt_user;
     String mqtt_pass;
     String mqtt_base;
-    int     mqtt_tls;
-    String  mqtt_ca_path;
+    int mqtt_tls;
+    String mqtt_ca_path;
     String mode;
 };
 
-/**
- * Diagnosztikai köztes struktúra.
- */
+// Client diagnostic flags used by UI and protocol logic.
 struct Diagnostics {
     bool asd = false;
     bool stuttering = false;
     bool has_audiogram = false;
 };
 
-/**
- * Tréning szekció (blokk) adatai.
- */
+// One training block configuration.
 struct Session {
     bool active = true;
     bool f[6] = {false, false, false, false, false, false};
-    float vl = 0;      // bal fül dB
-    float vr = 0;      // jobb fül dB
+    float vl = 0.0f;  // Left ear target level in dB
+    float vr = 0.0f;  // Right ear target level in dB
 };
 
-/**
- * Egy kliens fő struktúrája.
- */
+// Main client record.
 struct AitClient {
     String id;
     String name;
@@ -53,22 +46,20 @@ struct AitClient {
     bool active = false;
     int16_t gain_l_db_x10 = 0;
     int16_t gain_r_db_x10 = 0;
-    // Audiogram (11 frekvenciapont, l=bal, r=jobb)
+
+    // Audiogram points for 11 frequencies.
     int8_t audiogram_l[11] = {0};
     int8_t audiogram_r[11] = {0};
     bool has_audiogram = false;
 
     Session sessions[20];
-    // Egyéb mezők...
 };
 
-/**
- * Per-kliens tréning napló (logs/<id>.json)
- */
+// Per-client training log stored in /logs/<id>.json.
 struct TrainingLog {
-    // 0/1 = legacy/átmeneti formátum: korábbi firmware-ek a blokk INDÍTÁSAKOR írták a logot.
-    // 2   = jelenlegi (V3.0) formátum: a log a blokk BEFEJEZÉSEKOR frissül.
-    //       (Így a napi limit és a 3 órás szünet szabály pontosan érvényesíthető.)
+    // Schema version:
+    // 0/1 = legacy firmware wrote the log at block start.
+    // 2   = current format writes the log at block completion.
     uint8_t schema_version = 2;
     int last_completed_block = 0;
     time_t last_block_timestamp = 0;
@@ -76,12 +67,10 @@ struct TrainingLog {
     int16_t volume_offset_db_x10 = 0;
 };
 
-// ---- API ----
+// Calibration: convert target dB to output percent (0..100).
+float state_db_to_percent(float target_db);
 
-// Kalibráció: dB -> % (0..100)
-float state_db_to_percent(float targetDb);
-
-// Kalibrációs görbe cache érvénytelenítése (pl. calibration.json mentése után)
+// Invalidate cached calibration data after calibration.json changes.
 void state_calibration_invalidate();
 
 bool state_begin();

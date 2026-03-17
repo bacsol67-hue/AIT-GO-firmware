@@ -9,11 +9,11 @@ Thumbs.db
 # Logs / temp
 *.log
 
-# Secrets (ha van ilyen)
+# Secrets / local files
 .env
-*.zip
-data/calibration.json
 
+# Archives
 *.zip
-data/calibration.json
 
+# Local calibration data
+data/calibration.json

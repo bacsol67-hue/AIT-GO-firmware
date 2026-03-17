@@ -1,16 +1,17 @@
 #pragma once
+
 #include <Arduino.h>
 #include <time.h>
 
-// Indítás + TZ beállítás
+// Initialize timezone handling and prepare RTC/NTP time services.
 void timeMgr_begin();
 
-// Hívjad a fő loop-ból; ha WiFi felállt, NTP-t kér és ha van idő, egyszer beállítja az RTC-t.
-// Nem blokkol.
+// Non-blocking time maintenance. When Wi-Fi is available, the module may try
+// to synchronize from NTP and update the RTC once per boot.
 void timeMgr_loop(bool wifiConnected);
 
-// RTC -> tm (helyi idő szerint)
+// Read local time from the RTC into a struct tm.
 bool timeMgr_readRtc(struct tm& out);
 
-// Formázott stringek a kijelzéshez
+// Format current local time for UI display.
 void timeMgr_formatNow(String& hhmm, String& ymd);

@@ -1,12 +1,8 @@
-// audio_commands.h
 #pragma once
 
 #include <Arduino.h>
 
-// -----------------------------------------------------------------------------
-// Audio parancsok: Core1 -> Core0 (FreeRTOS queue)
-// -----------------------------------------------------------------------------
-
+// Audio commands are sent from Core1 to Core0 through a FreeRTOS queue.
 #ifndef AUDIO_CMD_PATH_MAX
 #define AUDIO_CMD_PATH_MAX 256
 #endif
@@ -24,7 +20,6 @@ enum AudioCommandType : uint8_t {
   CMD_RELEASE_OUTPUT,
 };
 
-// A postafiókban (Queue) továbbított parancs
 struct AudioCommand {
   AudioCommandType type = CMD_STOP;
 

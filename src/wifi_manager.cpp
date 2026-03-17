@@ -1,4 +1,5 @@
 #include "wifi_manager.h"
+
 #include <WiFi.h>
 
 static const char* DEMO_SSID = "Telekom-weQ9hj";
@@ -13,13 +14,12 @@ enum WifiState {
 };
 
 static WifiState state = WIFI_IDLE;
-
 static uint32_t connectStart = 0;
 static uint32_t retryStart = 0;
 static int retryCount = 0;
 static bool s_enabled = true;
 
-void wifi_start_sta()
+static void wifi_start_sta()
 {
   Serial.println("[WIFI] start STA");
 
@@ -28,7 +28,6 @@ void wifi_start_sta()
 
   WiFi.mode(WIFI_STA);
   WiFi.setSleep(false);
-
   WiFi.begin(DEMO_SSID, DEMO_PASS);
 
   connectStart = millis();
@@ -37,7 +36,7 @@ void wifi_start_sta()
   Serial.printf("[WIFI] Connect start SSID='%s'\n", DEMO_SSID);
 }
 
-void wifi_start_ap()
+static void wifi_start_ap()
 {
   Serial.println("[WIFI] AP FALLBACK");
 
@@ -46,23 +45,22 @@ void wifi_start_ap()
 
   WiFi.mode(WIFI_AP);
 
-  uint64_t mac = ESP.getEfuseMac();
-  uint16_t id = (uint16_t)(mac & 0xFFFF);
+  const uint64_t mac = ESP.getEfuseMac();
+  const uint16_t id = static_cast<uint16_t>(mac & 0xFFFF);
 
   char ssid[32];
   snprintf(ssid, sizeof(ssid), "AIT-GO-%04X", id);
 
   const char* pass = "Trainer2026!";
+  const bool ok = WiFi.softAP(ssid, pass);
+  const IPAddress ip = WiFi.softAPIP();
 
-  bool ok = WiFi.softAP(ssid, pass);
-
-  IPAddress ip = WiFi.softAPIP();
-
-  Serial.printf("[WIFI] AP started: SSID='%s' PASS='%s' OK=%s IP=%s\n",
-                ssid,
-                pass,
-                ok ? "YES" : "NO",
-                ip.toString().c_str());
+  Serial.printf(
+      "[WIFI] AP started: SSID='%s' PASS='%s' OK=%s IP=%s\n", 
+      ssid,
+      pass,
+      ok ? "YES" : "NO",
+      ip.toString().c_str());
 
   state = WIFI_AP_FALLBACK;
 }
@@ -70,6 +68,7 @@ void wifi_start_ap()
 void wifi_begin(const DeviceConfig& cfg)
 {
   (void)cfg;
+
   Serial.println("[WIFI] wifi_begin()");
   retryCount = 0;
 
@@ -87,31 +86,26 @@ void wifi_loop(const DeviceConfig& cfg)
 {
   (void)cfg;
 
-  if (!s_enabled) return;
+  if (!s_enabled) {
+    return;
+  }
 
-  switch (state)
-  {
+  switch (state) {
     case WIFI_CONNECTING:
-
-      if (WiFi.status() == WL_CONNECTED)
-      {
-        Serial.printf("[WIFI] Connected: SSID='%s' IP=%s RSSI=%d\n",
-          WiFi.SSID().c_str(),
-          WiFi.localIP().toString().c_str(),
-          WiFi.RSSI());
-
+      if (WiFi.status() == WL_CONNECTED) {
+        Serial.printf("[WIFI] Connected: SSID='%s' IP=%s RSSI=%d\n", 
+                      WiFi.SSID().c_str(),
+                      WiFi.localIP().toString().c_str(),
+                      WiFi.RSSI());
         state = WIFI_CONNECTED;
         return;
       }
 
-      if (millis() - connectStart > 12000)
-      {
+      if (millis() - connectStart > 12000) {
         Serial.println("[WIFI] Connect timeout");
-
         retryCount++;
 
-        if (retryCount >= 3)
-        {
+        if (retryCount >= 3) {
           wifi_start_ap();
           return;
         }
@@ -119,25 +113,18 @@ void wifi_loop(const DeviceConfig& cfg)
         retryStart = millis();
         state = WIFI_RETRY_WAIT;
       }
-
       break;
 
     case WIFI_RETRY_WAIT:
-
-      if (millis() - retryStart > 15000)
-      {
+      if (millis() - retryStart > 15000) {
         Serial.println("[WIFI] Retry connect");
         wifi_start_sta();
       }
-
       break;
 
     case WIFI_CONNECTED:
-      break;
-
     case WIFI_AP_FALLBACK:
-      break;
-
+    case WIFI_IDLE:
     default:
       break;
   }
@@ -152,7 +139,6 @@ void wifi_set_enabled(bool enabled, const DeviceConfig& cfg)
 {
   (void)cfg;
 
-  // Ha nincs változás, ne csináljon semmit.
   if (s_enabled == enabled) {
     return;
   }
