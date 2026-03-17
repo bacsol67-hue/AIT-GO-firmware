@@ -64,7 +64,7 @@ void setup() {
   BaseType_t ok = xTaskCreatePinnedToCore(
       audioTask,
       "AudioTask",
-      77728,
+      12288,
       (void*)audioCommandQueue,
       4,
       &audioTaskHandle,
