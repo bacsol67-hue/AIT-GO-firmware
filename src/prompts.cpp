@@ -52,6 +52,11 @@ bool resolve_prompt(const char* name, char* out, size_t out_sz)
 // for training start/end prompts triggered by protocol.cpp.
 // Training prompts currently belong to prompt_player.cpp (M5.Speaker path).
 
+// IMPORTANT:
+// This function uses the AUDIO pipeline (I2S / ES8388).
+// It MUST NOT be used for training start prompts or UI sounds.
+// For training prompts use prompt_player.cpp (M5.Speaker path).
+
 bool prompts_play_file_blocking(const char* filename_in_prompts_dir)
 {
   if (!filename_in_prompts_dir) {

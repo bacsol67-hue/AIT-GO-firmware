@@ -3,6 +3,10 @@
 // Do not reroute training prompts through audio_start_playback() / audio pipeline here.
 // Music playback ownership remains in audio.cpp.
 
+// OWNER: Prompt playback for UI / training start
+// OUTPUT: M5.Speaker ONLY
+// MUST NOT interact with I2S audio pipeline
+
 #include "prompt_player.h"
 
 #include <Arduino.h>

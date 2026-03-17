@@ -1,3 +1,7 @@
+// OWNER: Music playback (training audio)
+// OUTPUT: I2S -> ES8388 (HEADPHONE / SPEAKER AMP)
+// MUST NOT be used for UI prompt sounds
+
 #include "audio.h"
 #include "audio_commands.h"
 #include "i2c_bus.h"
