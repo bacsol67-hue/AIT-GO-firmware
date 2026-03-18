@@ -63,11 +63,16 @@ static uint32_t g_hp_last_change_ms = 0;
 static uint32_t g_hp_cached_ms = 0;
 static constexpr uint32_t HP_CACHE_MS = 300;
 static constexpr uint32_t HP_DEBOUNCE_MS = 80;
+static volatile uint32_t g_hp_grace_until_ms = 0;
+static constexpr uint32_t HP_STARTUP_GRACE_MS = 500;
 
 static constexpr uint8_t HPDET_I2C_ADDR = 0x33;
 static constexpr uint8_t HPDET_REG      = 0x20;
 static constexpr uint8_t HPDET_MASK     = 0x01;
 static constexpr bool HPDET_ACTIVE_LOW  = false;
+
+static inline void audio_arm_headphone_grace(uint32_t ms);
+
 
 // AXP192 speaker amplifier control for the Core2 internal speaker.
 static bool g_spk_amp_on = false;
@@ -344,6 +349,78 @@ static float g_gain = 0.0676f; // default ~48%
 static float g_lr_mul_l = 1.0f;
 static float g_lr_mul_r = 1.0f;
 
+// Smooth gain ramping to avoid abrupt starts/resumes and reduce route-change pops.
+static float    g_gain_current         = 0.0f;
+static float    g_gain_target          = 0.0f;
+static float    g_gain_ramp_from       = 0.0f;
+static uint32_t g_gain_ramp_start_ms   = 0;
+static uint32_t g_gain_ramp_end_ms     = 0;
+static constexpr uint32_t AUDIO_FADE_IN_MS       = 10000;
+static constexpr uint32_t AUDIO_FADE_RESUME_MS   = 10000;
+static constexpr uint32_t AUDIO_FADE_VOLSTEP_MS  = 120;
+static constexpr uint32_t AUDIO_FADE_OUT_MS      = 80;
+static constexpr uint32_t AUDIO_FADE_TRACK_MS    = 120;
+
+static constexpr uint32_t AUDIO_TRACK_END_FADE_MS = 30;
+
+static bool     g_track_end_pending        = false;
+static bool     g_track_end_is_decode_fail = false;
+static uint32_t g_track_end_due_ms         = 0;
+static float    g_track_end_resume_gain    = 0.0f;
+static bool     g_force_seamless_handoff   = false;
+
+static inline void audio_apply_gain_now(float gain)
+{
+  g_gain_current = gain;
+  if (g_i2s) g_i2s->SetGain(gain);
+}
+
+static void audio_schedule_gain_ramp(float target, uint32_t duration_ms)
+{
+  if (target < 0.0f) target = 0.0f;
+
+  g_gain_target = target;
+  if (!g_i2s || duration_ms == 0) {
+    g_gain_ramp_start_ms = 0;
+    g_gain_ramp_end_ms   = 0;
+    audio_apply_gain_now(target);
+    return;
+  }
+
+  const uint32_t now = millis();
+  g_gain_ramp_from     = g_gain_current;
+  g_gain_ramp_start_ms = now;
+  g_gain_ramp_end_ms   = now + duration_ms;
+}
+
+static void audio_gain_tick()
+{
+  if (!g_i2s) return;
+
+  if (g_gain_ramp_end_ms == 0) {
+    if (fabsf(g_gain_current - g_gain_target) > 1e-6f) {
+      audio_apply_gain_now(g_gain_target);
+    }
+    return;
+  }
+
+  const uint32_t now = millis();
+  if ((int32_t)(now - g_gain_ramp_end_ms) >= 0) {
+    audio_apply_gain_now(g_gain_target);
+    g_gain_ramp_start_ms = 0;
+    g_gain_ramp_end_ms   = 0;
+    return;
+  }
+
+  const uint32_t dur = g_gain_ramp_end_ms - g_gain_ramp_start_ms;
+  float a = (dur > 0) ? (float)(now - g_gain_ramp_start_ms) / (float)dur : 1.0f;
+  if (a < 0.0f) a = 0.0f;
+  if (a > 1.0f) a = 1.0f;
+
+  const float gain = g_gain_ramp_from + (g_gain_target - g_gain_ramp_from) * a;
+  audio_apply_gain_now(gain);
+}
+
 static inline float percent_to_gain(uint8_t p) {
   float x = (float)p / 100.0f;
   return powf(10.0f, -2.251f * (1.0f - x));
@@ -582,6 +659,11 @@ static void ensure_i2s_output()
     g_i2s = new AudioOutputI2S_LR(0);
     g_i2s->SetLRMul(1.0f, 1.0f);
     g_i2s->SetGain(0.0f);              // induláskor némítunk, majd fade-in
+    g_gain_current = 0.0f;
+    g_gain_target  = 0.0f;
+    g_gain_ramp_from = 0.0f;
+    g_gain_ramp_start_ms = 0;
+    g_gain_ramp_end_ms = 0;
   }
 
   // A pinoutot mindig az aktuális DAC útvonal szerint állítjuk.
@@ -593,7 +675,20 @@ static void start_playback_internal(const char* path)
 {
   // Make sure internal speaker amp is off to avoid hiss during headphone playback
   M5.Speaker.end();
-    // Keep the current track path for logs and retry handling.
+
+  // Detect seamless in-block music track handoff.
+  const bool is_prompt = path_is_prompts(path);
+  const bool is_testnoise = path_is_testnoise(path);
+  const bool seamless_music_handoff =
+      (!is_prompt && !is_testnoise &&
+       g_dac_route == AUDIO_DAC_OUT_HEADPHONE &&
+       g_i2s != nullptr &&
+       (g_force_seamless_handoff || g_gain_current > 0.0f));
+
+  const float prev_gain = g_force_seamless_handoff ? g_track_end_resume_gain : g_gain_current;
+  g_force_seamless_handoff = false;
+
+  // Keep the current track path for logs and retry handling.
   strncpy(g_now_path, path, sizeof(g_now_path) - 1);
   g_now_path[sizeof(g_now_path) - 1] = 0;
   cleanup_decoder();
@@ -602,9 +697,15 @@ static void start_playback_internal(const char* path)
   // Ensure the SD card is mounted before touching file paths.
   audio_sd_begin();
 
+  // During prompt -> music handoff, suppress fresh HPDET I2C reads briefly.
+  if (!path_is_prompts(path)) {
+    audio_arm_headphone_grace(HP_STARTUP_GRACE_MS);
+  }
+
   // Music playback is allowed only with a wired headphone attached.
   if (!path_is_prompts(path) && !audio_headphone_inserted()) {
     Serial.println("[AUDIO] Nincs vezetékes fejhallgató -> zene tiltva");
+    g_music_playback_active = false;
     apply_dac_output(AUDIO_DAC_OUT_NONE);
     return;
   }
@@ -623,6 +724,7 @@ static void start_playback_internal(const char* path)
 
   if (!SD.exists(path)) {
     Serial.printf("[AUDIO] Nem találom: %s\n", path);
+    g_music_playback_active = false;
     apply_dac_output(AUDIO_DAC_OUT_NONE);
     return;
   }
@@ -636,17 +738,32 @@ static void start_playback_internal(const char* path)
   } else {
     Serial.printf("[AUDIO] Ismeretlen kiterjesztés: %s\n", path);
     cleanup_decoder();
+    g_music_playback_active = false;
     apply_dac_output(AUDIO_DAC_OUT_NONE);
     return;
     g_music_playback_active = false;
   }
 
-  // Start muted, then fade in quickly to reduce pops.
-  g_i2s->SetGain(0.0f);
+  // Gain policy:
+  // - fresh music start / resume: 10 s ramp
+  // - prompt: very short ramp
+  // - in-block track handoff: preserve current gain and only smooth-adjust briefly
+  if (seamless_music_handoff) {
+    audio_apply_gain_now(prev_gain);
+    g_gain_target = prev_gain;
+    g_gain_ramp_start_ms = 0;
+    g_gain_ramp_end_ms = 0;
+  } else {
+    audio_apply_gain_now(0.0f);
+    g_gain_target = 0.0f;
+    g_gain_ramp_start_ms = 0;
+    g_gain_ramp_end_ms = 0;
+  }
 
   if (!g_dec->begin(g_file, g_i2s)) {
     Serial.printf("[AUDIO] Decoder begin FAIL: %s\n", path);
     cleanup_decoder();
+    g_music_playback_active = false;
     apply_dac_output(AUDIO_DAC_OUT_NONE);
     return;
   }
@@ -654,6 +771,8 @@ static void start_playback_internal(const char* path)
   g_running = true;
   g_paused  = false;
   g_track_ended = false;
+  g_track_end_pending = false;
+  g_track_end_is_decode_fail = false;
 
   // Start alternating filtering only for music playback, not for prompts.
   if (!path_is_prompts(path) && g_alt_filter_enabled && g_alt_filter_ready) {
@@ -661,15 +780,15 @@ static void start_playback_internal(const char* path)
     alt_filter_schedule_first(millis());
   }
 
-  // Very short fade-in to suppress startup pops.
-  const int steps = 10;
-  for (int i = 1; i <= steps; i++) {
-    float gg = g_gain * (float)i / (float)steps;
-    g_i2s->SetGain(gg);
-    delay(8);
+  if (path_is_prompts(path)) {
+    audio_schedule_gain_ramp(g_gain, 60);
+  } else if (seamless_music_handoff) {
+    audio_schedule_gain_ramp(g_gain, AUDIO_FADE_TRACK_MS);
+  } else {
+    audio_schedule_gain_ramp(g_gain, AUDIO_FADE_IN_MS);
   }
 
-  Serial.printf("[AUDIO] Lejátszás ELINDULT: %s (gain=%.4f, dac_route=%u)\n",
+  Serial.printf("[AUDIO] Lejátszás ELINDULT: %s (target_gain=%.4f, dac_route=%u)\n",
                 path, g_gain, (unsigned)g_dac_route);
   const char* rn = (g_dac_route == AUDIO_DAC_OUT_SPEAKER) ? "SPEAKER (OUT2)" :
                    (g_dac_route == AUDIO_DAC_OUT_HEADPHONE) ? "HEADPHONE (OUT1)" :
@@ -681,22 +800,29 @@ static void pause_internal()
 {
   if (!g_running) return;
   g_paused = true;
-  if (g_i2s) g_i2s->SetGain(0.0f);  // szünetben néma (ne “susogjon”)
+  audio_schedule_gain_ramp(0.0f, AUDIO_FADE_OUT_MS);  // szünetben halk kifutás
 }
 
 static void resume_internal()
 {
   if (!g_running) return;
   g_paused = false;
-  if (g_i2s) g_i2s->SetGain(g_gain);
+  audio_schedule_gain_ramp(g_gain, AUDIO_FADE_RESUME_MS);
 }
 
 static void stop_internal()
 {
   cleanup_decoder();
-  if (g_i2s) g_i2s->SetGain(0.0f);
+  audio_apply_gain_now(0.0f);
+  g_gain_target = 0.0f;
+  g_gain_ramp_start_ms = 0;
+  g_gain_ramp_end_ms = 0;
   apply_dac_output(AUDIO_DAC_OUT_NONE);
+  g_music_playback_active = false;
   g_track_ended = false;
+  g_track_end_pending = false;
+  g_track_end_is_decode_fail = false;
+  g_force_seamless_handoff = false;
 }
 
 void audio_setup()
@@ -733,6 +859,10 @@ void audio_setup()
   }
 
   // Start with complete silence.
+  g_gain_current = 0.0f;
+  g_gain_target  = 0.0f;
+  g_gain_ramp_start_ms = 0;
+  g_gain_ramp_end_ms = 0;
   apply_dac_output(AUDIO_DAC_OUT_NONE);
 
   // Prepare alternating LP/HP filter coefficients and seed the random scheduler.
@@ -747,6 +877,7 @@ void audioTask(void* pv)
   Serial.printf("[AUDIO] task indul core=%d\n", xPortGetCoreID());
 
   AudioCommand cmd;
+  uint32_t lastStackLogMs = 0;
 
   for (;;) {
     // Commands
@@ -803,7 +934,7 @@ void audioTask(void* pv)
                 p, g_gain);
 
   if (g_i2s && g_running && !g_paused) {
-    g_i2s->SetGain(g_gain);
+    audio_schedule_gain_ramp(g_gain, AUDIO_FADE_VOLSTEP_MS);
   }
 } break;
 
@@ -822,7 +953,7 @@ void audioTask(void* pv)
           if (base <= 0.000001f) {
             g_lr_mul_l = 0.0f;
             g_lr_mul_r = 0.0f;
-          } else {
+          } else if (!g_track_end_pending) {
             g_lr_mul_l = gl / base;
             g_lr_mul_r = gr / base;
           }
@@ -834,7 +965,7 @@ void audioTask(void* pv)
           Serial.printf("[AUDIO] Requested volume LR: L=%u%% R=%u%% -> base_gain=%.4f (LR=%.3f/%.3f)\n",
                         pl, pr, g_gain, g_lr_mul_l, g_lr_mul_r);
 
-          if (g_i2s && g_running && !g_paused) g_i2s->SetGain(g_gain);
+          if (g_i2s && g_running && !g_paused) audio_schedule_gain_ramp(g_gain, AUDIO_FADE_VOLSTEP_MS);
         } break;
 
         case CMD_SET_NOTCH_FILTERS:
@@ -854,31 +985,51 @@ void audioTask(void* pv)
       }
     }
 
+    // Smooth gain updates run continuously, including pause/resume fades.
+    audio_gain_tick();
+
     // Playback loop
     if (g_running && g_dec) {
       if (!g_paused) {
                 if (g_dec->isRunning()) {
-          if (!g_dec->loop()) {
-            // Demo-safe behavior: treat decoder failure as track end.
-            Serial.printf("[AUDIO] Decoder loop() FALSE -> treat as track end (%s)\n", g_now_path);
-            g_dec->stop();
-            cleanup_decoder();
-            g_retry_count = 0;
-            g_retry_pending = false;
-            apply_dac_output(AUDIO_DAC_OUT_NONE);
-            g_track_ended = true;
+          if (!g_track_end_pending && !g_dec->loop()) {
+            // Decoder loop() FALSE may be either natural end or a decode fault.
+            // Do not hard-drop the path immediately; first do a very short fade-out
+            // to reduce track-handoff clicks, then signal track end to protocol.
+            Serial.printf("[AUDIO] Track end detected -> handoff fade (%s)\n", g_now_path);
+            g_track_end_pending = true;
+            g_track_end_is_decode_fail = true;
+            g_track_end_resume_gain = g_gain;
+            audio_schedule_gain_ramp(0.0f, AUDIO_TRACK_END_FADE_MS);
+            g_track_end_due_ms = millis() + AUDIO_TRACK_END_FADE_MS;
           }
         } else {
-
-          // Natural end of track.
-          Serial.printf("[AUDIO] Track vége (%s)\n", g_now_path);
-          g_retry_count = 0;
-          cleanup_decoder();
-          apply_dac_output(AUDIO_DAC_OUT_NONE);
-          g_track_ended = true;
+          if (!g_track_end_pending) {
+            // Natural end of track.
+            Serial.printf("[AUDIO] Track end detected -> handoff fade (%s)\n", g_now_path);
+            g_track_end_pending = true;
+            g_track_end_is_decode_fail = false;
+            g_track_end_resume_gain = g_gain;
+            audio_schedule_gain_ramp(0.0f, AUDIO_TRACK_END_FADE_MS);
+            g_track_end_due_ms = millis() + AUDIO_TRACK_END_FADE_MS;
+          }
         }
       }
     }
+
+    if (g_track_end_pending && (int32_t)(millis() - g_track_end_due_ms) >= 0) {
+      if (g_dec) g_dec->stop();
+      cleanup_decoder();
+      g_music_playback_active = false;
+      g_retry_count = 0;
+      g_retry_pending = false;
+      g_force_seamless_handoff = true;
+      g_track_end_pending = false;
+      g_track_ended = true;
+      Serial.printf("[AUDIO] Track handoff ready (%s)\n", g_now_path);
+      g_track_end_is_decode_fail = false;
+    }
+
 
     // Retry scheduler for the same track.
     if (!g_running && g_retry_pending && (int32_t)(millis() - g_retry_due_ms) >= 0) {
@@ -890,6 +1041,13 @@ void audioTask(void* pv)
 
     // Random LP/HP switching scheduler.
     alt_filter_tick(millis());
+
+    if (millis() - lastStackLogMs >= 30000) {
+      lastStackLogMs = millis();
+      UBaseType_t hw = uxTaskGetStackHighWaterMark(nullptr);
+      Serial.printf("[AUDIO] stack high watermark: %u words (~%u bytes free)\n",
+                    (unsigned)hw, (unsigned)(hw * sizeof(StackType_t)));
+    }
 
     vTaskDelay(pdMS_TO_TICKS(5));
   }
@@ -1041,9 +1199,18 @@ static bool hpdet_decode_inserted(uint8_t regv)
   return HPDET_ACTIVE_LOW ? !bit_set : bit_set;
 }
 
+static inline void audio_arm_headphone_grace(uint32_t ms)
+{
+  g_hp_grace_until_ms = millis() + ms;
+}
+
 bool audio_headphone_inserted()
 {
   const uint32_t now = millis();
+
+  if ((int32_t)(g_hp_grace_until_ms - now) > 0) {
+    return g_hp_cached_ms ? g_hp_cached : g_hp_stable;
+  }
 
   static uint32_t g_hp_last_poll_ms = 0;
   static constexpr uint32_t HP_POLL_MS = 250;

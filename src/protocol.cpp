@@ -505,16 +505,10 @@ void protocol_handle_play() {
 
   {
     const char* p = "/prompts/training_start_hu.wav";
-    Serial.printf("[PROMPT] Lejátszás (SPEAKER): %s\n", p);
     if (!prompt_play_wav_from_sd(p)) {
       Serial.println("[PROMPT] WARNING: training_start_hu.wav nem játszható le (SD/format/amp). Folytatom zenevel.");
     }
   }
-
-  // Explicit handoff from prompt_player.cpp (M5.Speaker) to music route.
-  delay(20);
-  audio_set_dac_output(AUDIO_DAC_OUT_HEADPHONE);
-  delay(10);
 
   apply_session_audio_from_plan(client, log, nextBlock);
 

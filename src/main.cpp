@@ -7,6 +7,7 @@
 
 #include "audio.h"
 #include "audio_commands.h"
+#include "haptics.h"
 #include "mqtt.h"
 #include "prompt_player.h"
 #include "protocol.h"
@@ -52,6 +53,7 @@ void setup() {
   const DeviceConfig& devCfg = state_get_config();
 
   audio_setup();
+  haptics_begin();
   prompt_setup();
 
   audioCommandQueue = xQueueCreate(8, sizeof(AudioCommand));
@@ -61,10 +63,15 @@ void setup() {
 
   // Run the audio task on Core0 to keep the real-time pipeline separated from
   // UI, web, Wi-Fi, and MQTT work on Core1.
+  // A2 – AudioTask stack optimalizálás
+  // Állapot: DONE (measured stable value)
+  // Véglegesített érték: 24576
+  // Megjegyzés: 77728 mellett I2S DMA buffer allocation hiba lépett fel, ezért a dokumentált célérték helyett a mért stabil érték került elfogadásra.
+  
   BaseType_t ok = xTaskCreatePinnedToCore(
       audioTask,
       "AudioTask",
-      12288,
+      24576,
       (void*)audioCommandQueue,
       4,
       &audioTaskHandle,

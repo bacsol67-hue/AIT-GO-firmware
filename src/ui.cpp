@@ -6,6 +6,7 @@
 #include "ui.h"
 #include "state.h"
 #include "audio.h"
+#include "haptics.h"
 #include "prompts.h"
 #include <OpenFontRender.h>
 #include <esp_heap_caps.h>
@@ -34,8 +35,23 @@ static void draw_client_bottom_bar(const AitClient& client, const String& line2,
 // A Play/Pause logika garantalja az exkluziv hasznalatot:
 // Pause -> zene leall (F), utana beep (H); Resume -> beep (H), utana zene (F).
 static void ui_safe_beep(uint16_t freq_hz = 2000, uint16_t duration_ms = 60, uint8_t volume = 140) {
-  // Use the built-in speaker for short UI beeps to avoid route switching noise.
-  prompts_beep(freq_hz, duration_ms, volume);
+  // Audio beep is currently parked. Keep the wrapper for future reuse.
+  (void)freq_hz;
+  (void)duration_ms;
+  (void)volume;
+}
+
+static uint32_t g_ui_flash_until = 0;
+static int      g_ui_flash_type  = 0;
+// 0 = none, 1 = play/pause, 2 = volume plus, 3 = volume minus, 4 = gate reject
+
+static void ui_trigger_flash(int type, uint32_t duration_ms = 100) {
+  g_ui_flash_type = type;
+  g_ui_flash_until = millis() + duration_ms;
+}
+
+static bool ui_flash_active(int type) {
+  return (g_ui_flash_type == type) && ((int32_t)(g_ui_flash_until - millis()) > 0);
 }
 
 
@@ -615,6 +631,8 @@ static void ui_draw_volume_bar(bool force) {
 
   auto& d = M5.Display;
   const uint16_t blue = d.color565(0, 160, 255);
+  const uint16_t plusColor  = ui_flash_active(2) ? TFT_GREEN : blue;
+  const uint16_t minusColor = ui_flash_active(3) ? TFT_RED   : blue;
 
   UiGaugeState iconState = protocol_is_session_paused() ? UiGaugeState::PAUSED : UiGaugeState::RUNNING;
   char vtxt[6];
@@ -654,11 +672,12 @@ static void ui_draw_volume_bar(bool force) {
   // +/- gombok
   d.setFont(&fonts::DejaVu18);
   d.setTextSize(1);
-  d.setTextColor(blue, TFT_BLACK);
   d.setTextDatum(textdatum_t::middle_center);
-  d.drawRoundRect(minusX, btnY, BTN_SZ, BTN_SZ, 8, blue);
-  d.drawRoundRect(plusX,  btnY, BTN_SZ, BTN_SZ, 8, blue);
+  d.drawRoundRect(minusX, btnY, BTN_SZ, BTN_SZ, 8, minusColor);
+  d.drawRoundRect(plusX,  btnY, BTN_SZ, BTN_SZ, 8, plusColor);
+  d.setTextColor(minusColor, TFT_BLACK);
   d.drawString("-", minusX + BTN_SZ / 2, btnY + BTN_SZ / 2);
+  d.setTextColor(plusColor, TFT_BLACK);
   d.drawString("+", plusX  + BTN_SZ / 2, btnY + BTN_SZ / 2);
   d.setTextDatum(textdatum_t::top_left);
 }
@@ -864,11 +883,17 @@ void draw_training_center_and_title
 
   const char* iconPath = ICON64_PLAY;
   bool hpConnected = audio_headphone_inserted();
+  bool flashPlayPause = ui_flash_active(1);
+  bool flashGateReject = ui_flash_active(4);
   if (!hpConnected) {
-    iconPath = ICON64_HP;
+    iconPath = flashGateReject ? ICON64_WARNING : ICON64_HP;
   } else {
-    if (protocol_is_session_paused()) iconPath = ICON64_PLAY;
-    else iconPath = ICON64_PAUSE;
+    if (flashPlayPause) {
+      iconPath = protocol_is_session_paused() ? ICON64_PAUSE : ICON64_PLAY;
+    } else {
+      if (protocol_is_session_paused()) iconPath = ICON64_PLAY;
+      else iconPath = ICON64_PAUSE;
+    }
   }
 
   if (g_center_icon_hit_valid) {
@@ -1403,6 +1428,16 @@ static void draw_ready_screen_static(const AitClient& client, uint8_t next_block
   UiGaugeLayout lay;
   ui_gauge_render(M5.Display, gs, rem, tot, &lay, overrideText);
 
+  if (ui_flash_active(1) || ui_flash_active(4)) {
+    const char* flashIcon = nullptr;
+    if (ui_flash_active(4)) flashIcon = ICON64_WARNING;
+    else if (ui_flash_active(1)) flashIcon = ICON64_PAUSE;
+    if (flashIcon) {
+      M5.Display.fillRect(lay.icon_x, lay.icon_y, lay.icon_w, lay.icon_h, TFT_BLACK);
+      draw_png_display(flashIcon, lay.icon_x, lay.icon_y);
+    }
+  }
+
   g_center_icon_x = lay.icon_x;
   g_center_icon_y = lay.icon_y;
   g_center_icon_w = lay.icon_w;
@@ -1643,6 +1678,11 @@ void ui_loop() {
 
             UiGaugeLayout lay;
             ui_gauge_render(M5.Display, gs, rem, tot, &lay, overrideText);
+            if (ui_flash_active(1) || ui_flash_active(4)) {
+              const char* flashIcon = ui_flash_active(4) ? ICON64_WARNING : ICON64_PAUSE;
+              M5.Display.fillRect(lay.icon_x, lay.icon_y, lay.icon_w, lay.icon_h, TFT_BLACK);
+              draw_png_display(flashIcon, lay.icon_x, lay.icon_y);
+            }
             // Touch hitbox
             g_center_icon_x = lay.icon_x;
             g_center_icon_y = lay.icon_y;
@@ -2027,6 +2067,7 @@ void ui_on_touch(int x, int y) {
       if (x >= (g_vol_minus_x - PAD) && x < (g_vol_minus_x + g_vol_minus_w + PAD) &&
           y >= (g_vol_minus_y - PAD) && y < (g_vol_minus_y + g_vol_minus_h + PAD)) {
         Serial.println("[UI] Hangerő -1");
+        ui_trigger_flash(3, 120);
         protocol_adjust_master_volume_40(-1);
         ui_draw_volume_bar(true);
         draw_training_overlay_minimal(false);
@@ -2035,6 +2076,7 @@ void ui_on_touch(int x, int y) {
       if (x >= (g_vol_plus_x - PAD) && x < (g_vol_plus_x + g_vol_plus_w + PAD) &&
           y >= (g_vol_plus_y - PAD) && y < (g_vol_plus_y + g_vol_plus_h + PAD)) {
         Serial.println("[UI] Hangerő +1");
+        ui_trigger_flash(2, 120);
         protocol_adjust_master_volume_40(+1);
         ui_draw_volume_bar(true);
         draw_training_overlay_minimal(false);
@@ -2058,14 +2100,9 @@ void ui_on_touch(int x, int y) {
       // Toggle logika:
       if (training_active) {
         Serial.println("[UI] Ikon -> TOGGLE (PAUSE/RESUME)");
-        const bool was_paused = protocol_is_session_paused();
-        if (was_paused) {
-          ui_safe_beep(2000, 60, 140);
-          protocol_handle_pause(); // RESUME
-        } else {
-          protocol_handle_pause(); // PAUSE
-          ui_safe_beep(2000, 60, 140);
-        }
+        ui_trigger_flash(1, 120);
+        haptics_click();
+        protocol_handle_pause(); // TOGGLE pause/resume
       } else {
         Serial.println("[UI] Ikon -> PLAY");
 
@@ -2073,12 +2110,13 @@ void ui_on_touch(int x, int y) {
         int nb = 0;
         ProtoStartGate gate = protocol_check_start_gate(&waitSec, &nb);
         if (gate != PROTO_GATE_OK) {
-          ui_safe_beep(800, 50, 120);
+          ui_trigger_flash(4, 150);
           g_dirty = true;
           return;
         }
 
-        ui_safe_beep(2000, 60, 140);
+        ui_trigger_flash(1, 120);
+        haptics_click();
 
         // (F) zene (audio.cpp automatikusan a jack kimenetre routol)
         protocol_handle_play();

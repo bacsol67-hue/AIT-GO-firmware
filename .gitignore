@@ -17,3 +17,9 @@ Thumbs.db
 
 # Local calibration data
 data/calibration.json
+
+# AIT audio analyzer
+zenelista/
+*.wav
+ait_analízis.csv
+spektrum_összehasonlítás.png

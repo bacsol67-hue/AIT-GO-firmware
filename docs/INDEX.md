@@ -1,58 +1,109 @@
-# AIT-GO Dokumentáció – Index és Állapottérkép
+# AIT-GO Dokumentáció – Szinkronizált index és állapottérkép
 
-Verzió: 1.0 · Dátum: 2026-03 · Projekt: AIT-GO
-
----
-
-## Dokumentumok áttekintése
-
-| Dokumentum | Tartalom | Firmware-konzisztencia |
-|-----------|---------|----------------------|
-| `SYSTEM_ARCHITECTURE.md` | Teljes rendszerkép, blokkdiagram | ✅ Helyes |
-| `FIRMWARE_ARCHITECTURE.md` | Modulok, Core0/1 szétválasztás | ⚠️ Frissítve (nyitott pontok jelölve) |
-| `BOOT_FLOW.md` | Indulási sorrend | ⚠️ Frissítve (tervezett vs. jelenlegi) |
-| `AUDIO_PIPELINE.md` | DSP pipeline, szűrők | ⚠️ Frissítve (notch DSP hiányzó) |
-| `WIFI_MANAGER.md` | Role-alapú WiFi | ⚠️ Frissítve (Phase 2 feladatok) |
-| `DEVICE_IDENTITY.md` | SN, AP SSID, MQTT ID generálás | ⚠️ Frissítve (modul hiányzik) |
-| `TRAINING_STATE_MACHINE.md` | Protokoll állapotgép | ✅ Helyes |
-| `SYSTEM_STATE_MODEL.md` | Shared state struktúrák | ✅ Helyes (részben implementált) |
-| `MQTT_PROTOCOL.md` | Telemetria topic struktúra | ✅ Helyes (Phase 2 feladat) |
-| `PROVISIONING_UI.md` | AP setup oldal | ✅ Helyes (Phase 2 feladat) |
-| `HARDWARE_ARCHITECTURE.md` | Hardver komponensek | ✅ Helyes |
-| `SECURITY_MODEL.md` | Biztonsági modell | ⚠️ AP jelszó eltérés |
-| `MODULE_DEPENDENCY_GRAPH.md` | Modulfüggőségek | ✅ Helyes |
-| `FIRMWARE_NETWORK_PLAN.md` | Hálózati architektúra terv | ✅ Helyes |
-| `FIRMWARE_ROADMAP_2026.md` | Fejlesztési ütemterv | ⚠️ Frissítve (firmware állapottal) |
-| `RELEASE_CHECKLIST.md` | Release előtti ellenőrzőlista | ⚠️ Frissítve (nyitott pontok) |
-| `TEST_PLAN.md` | Tesztterv | ✅ Helyes |
-| `TROUBLESHOOTING_GUIDE.md` | Hibakeresési útmutató | ⚠️ Frissítve (serial log üzenetek) |
-| `SPEC_v4_1_CHANGELOG.md` | v4.1 → v4.2 változások | ✅ Helyes |
+Verzió: 1.1  
+Dátum: 2026-03-18  
+Projekt: AIT-GO
 
 ---
 
-## Kritikus eltérések (firmware vs. dokumentáció)
+## Dokumentum célja
 
-| # | Eltérés | Dokumentum | Prioritás |
-|---|---------|-----------|-----------|
-| 1 | Upload sebesség: 921600 (kellene: 460800) | `FIRMWARE_ROADMAP_2026.md` | 🔴 Azonnali |
-| 2 | AudioTask stack: 12 288 B (kellene: 77 728 B) | `AUDIO_PIPELINE.md` | 🔴 Azonnali |
-| 3 | Headphone detect hardcode true | `AUDIO_PIPELINE.md` | 🔴 Éles előtt |
-| 4 | Notch DSP nincs implementálva | `AUDIO_PIPELINE.md` | 🟡 Phase 3 |
-| 5 | AP jelszó: `Trainer2026!` (dok.: `aitgo-setup`) | `SECURITY_MODEL.md`, `WIFI_MANAGER.md` | 🟡 Phase 2 |
-| 6 | Role-alapú WiFi hiányzik | `WIFI_MANAGER.md` | 🟡 Phase 2 |
-| 7 | `device_identity` modul nem létezik | `DEVICE_IDENTITY.md` | 🟡 Phase 2 |
-| 8 | `telemetry` modul nem létezik | `MQTT_PROTOCOL.md` | 🟡 Phase 2 |
-| 9 | Boot sorrend eltér a spec-től | `BOOT_FLOW.md` | 🟢 Phase 2 |
-| 10 | SD hiány nincs vizuálisan jelezve | `HARDWARE_ARCHITECTURE.md` | 🟢 Phase 2 |
+Ez a csomag a dokumentáció **AS-IS / TARGET** szinkronizált változata.
+
+- **AS-IS** = ami a jelenlegi firmware-ben ténylegesen megtalálható
+- **TARGET** = a tervezett végleges architektúra
+
+Ez a kiadás a `post_demo_hw_stable_2026_03` stabil baseline és a jelenlegi `src` állapot alapján készült.
 
 ---
 
-## Belépési pont fejlesztőknek
+## Jelenlegi firmware állapot – rövid összefoglaló
 
-Új fejlesztő esetén ajánlott olvasási sorrend:
+### Implementált és használatban lévő elemek
 
-1. `SYSTEM_ARCHITECTURE.md` – teljes rendszerkép
-2. `FIRMWARE_ARCHITECTURE.md` – modulok és szétválasztás
-3. `AUDIO_PIPELINE.md` – Core0 működés
-4. `TRAINING_STATE_MACHINE.md` – protokoll logika
-5. `FIRMWARE_ROADMAP_2026.md` – mi a következő lépés
+- Core0-ra pinelt `audioTask`
+- WAV lejátszás SD-ről
+- alap audio pipeline és route kezelés
+- training start / pause / resume
+- hangerő offset kezelés
+- fejhallgató-gate valós I2C detect alapján
+- Trainer web UI elérhető AP fallback módban
+- MQTT modul jelen van és indul, de a teljes role-alapú hálózati architektúra még nincs kész
+
+### Részben kész / átmeneti elemek
+
+- prompt rendszer: **két útvonal él** (`prompt_player.cpp` és `prompts.cpp`)
+- hálózati szerepkörök: API-szinten részben előkészítve, ténylegesen még demo/trainer irány dominál
+- web és MQTT role-korlátozás: részben bevezetve, de a WiFi role modell még nem végleges
+
+### Még tervezett elemek
+
+- `device_identity` önálló modul
+- `telemetry` önálló modul
+- provisioning UI és config flow
+- notch DSP tényleges bekötése
+- teljes role-alapú WiFi architektúra
+
+### Parkolt / nyitott témák
+
+- vibra visszajelzés: kísérletezve, jelenleg parkolva
+- beep hang: parkolva
+- időnkénti I2C `Error 263` diagnosztika nyitott
+
+---
+
+## Dokumentumok és konzisztencia
+
+| Dokumentum | Szerep | Állapot |
+|---|---|---|
+| `README.md` | projekt belépési pont | frissítve |
+| `SYSTEM_ARCHITECTURE.md` | teljes rendszerkép | frissítve |
+| `FIRMWARE_ARCHITECTURE.md` | modulok, Core0/Core1 | frissítve |
+| `BOOT_FLOW.md` | jelenlegi boot + célboot | frissítve |
+| `AUDIO_PIPELINE.md` | valós audio pipeline | frissítve |
+| `TRAINING_STATE_MACHINE.md` | tréning állapotgép | kisebb pontosításokkal érvényes |
+| `SYSTEM_STATE_MODEL.md` | cél state modell | részben implementált |
+| `WIFI_MANAGER.md` | jelenlegi + cél hálózati architektúra | frissítve |
+| `PROVISIONING_UI.md` | cél provisioning UI | tervezett |
+| `DEVICE_IDENTITY.md` | cél identity modell | tervezett / részben szétszórva |
+| `MQTT_PROTOCOL.md` | cél MQTT protokoll | tervezett / részben előkészített |
+| `HARDWARE_ARCHITECTURE.md` | hardver és perifériák | frissítve |
+| `SECURITY_MODEL.md` | hálózati és config védelem | frissítve |
+| `REFACTOR_PLAN.md` | gyakorlati végrehajtási terv | frissítve |
+| `FIRMWARE_ROADMAP_2026.md` | fejlesztési roadmap | frissítve |
+| `RELEASE_CHECKLIST.md` | release előtti checklist | frissítve |
+| `TEST_PLAN.md` | tesztstratégia | kisebb pontosításokkal érvényes |
+| `TROUBLESHOOTING_GUIDE.md` | terepi hibakeresés | frissítve |
+
+---
+
+## Kritikus eltérések (AS-IS vs TARGET)
+
+1. `upload_speed = 460800` már rendben van.
+2. `audioTask` stack még mindig **12288**, a célérték **77728**.
+3. Headphone detect már **nem hardcode true**, hanem valós I2C detect.
+4. A prompt rendszer még **nem egységes**.
+5. A WiFi role modell még **nem végleges**; jelenleg AP fallback dominál.
+6. A provisioning még **nincs implementálva**.
+7. A `device_identity` és `telemetry` logika még **nem önálló modulokban** él.
+8. A notch DSP architektúra dokumentált, de a tényleges DSP bekötés még hátra van.
+
+---
+
+## Ajánlott folytatás a szinkronizált dokumentáció alapján
+
+### Következő három ésszerű feladat
+
+1. **A2 – audioTask stack növelése + watermark monitor**
+2. **A5 – prompt útvonal ideiglenes konszolidálása**
+3. **A4 – DynamicJsonDocument csökkentése kritikus útvonalakon**
+
+Ez a sorrend a jelenlegi stabilitási kockázatokhoz illeszkedik.
+
+---
+
+## Munkaelvek a további fejlesztéshez
+
+- mindig ehhez a szinkronizált csomaghoz viszonyítsunk
+- a dokumentációban külön jelöljük az **AS-IS** és **TARGET** állapotot
+- csak olyan irányba refaktoráljunk, amely csökkenti a csatolást és nem veszélyezteti az audio stabilitást
