@@ -41,6 +41,18 @@ void audioTask(void* pv);
 
 bool audio_sd_begin();
 
+// -----------------------------------------------------------------------------
+// Playback start mode
+// -----------------------------------------------------------------------------
+
+enum class AudioStartMode : uint8_t {
+  Training = 0,
+  Preview,
+  Calibration
+};
+
+bool audio_start_playback_ex(const char* path, AudioStartMode mode);
+
 bool audio_start_playback(const String& path);
 bool audio_start_playback(const char* path);
 

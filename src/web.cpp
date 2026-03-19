@@ -478,7 +478,8 @@ static void handlePlay(AsyncWebServerRequest* req) {
     return;
   }
 
-  const bool ok = audio_start_playback(path.c_str());
+  Serial.printf("[WEB] /api/play path=%s t=%lu\n", path.c_str(), millis());
+  const bool ok = audio_start_playback_ex(path.c_str(), AudioStartMode::Preview);
 
   DynamicJsonDocument doc(256);
   doc["ok"] = ok;
@@ -497,6 +498,7 @@ static void handleStop(AsyncWebServerRequest* req) {
     return;
   }
 
+  Serial.printf("[WEB] /api/stop t=%lu\n", millis());
   audio_stop_playback();
   sendJson(req, 200, "{\"ok\":true}");
 }
@@ -528,6 +530,7 @@ static void handleOutput(AsyncWebServerRequest* req,
 
   const int percent = doc["percent"] | -1;
   if (percent >= 0 && percent <= 100) {
+    Serial.printf("[WEB] /api/output percent=%d t=%lu\n", percent, millis());
     audio_set_volume_percent(static_cast<uint8_t>(percent));
   }
 
@@ -654,7 +657,8 @@ static void handleCalibStart(AsyncWebServerRequest* req,
       deserializeJson(doc, buf.data) == DeserializationError::Ok;
 
   const char* file = hasValidJson ? (doc["file"] | kDefaultFile) : kDefaultFile;
-  const bool ok = audio_start_playback(file);
+  Serial.printf("[WEB] /api/calibration/start file=%s t=%lu\n", file, millis());
+  const bool ok = audio_start_playback_ex(file, AudioStartMode::Calibration);
 
   String out =
       String("{\"ok\":") + (ok ? "true" : "false") + ",\"file\":\"" + String(file) + "\"}";
@@ -701,6 +705,7 @@ static void handleCalibVolume(AsyncWebServerRequest* req,
     return;
   }
 
+  Serial.printf("[WEB] /api/calibration/volume percent=%d t=%lu\n", percent, millis());
   audio_set_volume_percent(static_cast<uint8_t>(percent));
 
   const String out = String("{\"ok\":true,\"percent\":") + String(percent) + "}";

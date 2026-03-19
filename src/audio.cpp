@@ -369,6 +369,13 @@ static uint32_t g_track_end_due_ms         = 0;
 static float    g_track_end_resume_gain    = 0.0f;
 static bool     g_force_seamless_handoff   = false;
 
+static AudioStartMode g_current_start_mode = AudioStartMode::Preview;
+
+static inline bool start_mode_uses_fade(AudioStartMode mode)
+{
+  return mode == AudioStartMode::Training;
+}
+
 static inline void audio_apply_gain_now(float gain)
 {
   g_gain_current = gain;
@@ -671,7 +678,7 @@ static void ensure_i2s_output()
   i2s_set_pinout_for_mask(g_dac_mask);
 }
 
-static void start_playback_internal(const char* path)
+static void start_playback_internal(const char* path, AudioStartMode mode)
 {
   // Make sure internal speaker amp is off to avoid hiss during headphone playback
   M5.Speaker.end();
@@ -679,8 +686,9 @@ static void start_playback_internal(const char* path)
   // Detect seamless in-block music track handoff.
   const bool is_prompt = path_is_prompts(path);
   const bool is_testnoise = path_is_testnoise(path);
+  const bool use_fade = start_mode_uses_fade(mode) || is_prompt;
   const bool seamless_music_handoff =
-      (!is_prompt && !is_testnoise &&
+      (use_fade && !is_prompt && !is_testnoise &&
        g_dac_route == AUDIO_DAC_OUT_HEADPHONE &&
        g_i2s != nullptr &&
        (g_force_seamless_handoff || g_gain_current > 0.0f));
@@ -745,17 +753,23 @@ static void start_playback_internal(const char* path)
   }
 
   // Gain policy:
-  // - fresh music start / resume: 10 s ramp
+  // - training music: 10 s ramp
   // - prompt: very short ramp
-  // - in-block track handoff: preserve current gain and only smooth-adjust briefly
+  // - in-block training handoff: preserve current gain and only smooth-adjust briefly
+  // - preview/calibration/test: immediate gain, no fade-in
   if (seamless_music_handoff) {
     audio_apply_gain_now(prev_gain);
     g_gain_target = prev_gain;
     g_gain_ramp_start_ms = 0;
     g_gain_ramp_end_ms = 0;
-  } else {
+  } else if (use_fade) {
     audio_apply_gain_now(0.0f);
     g_gain_target = 0.0f;
+    g_gain_ramp_start_ms = 0;
+    g_gain_ramp_end_ms = 0;
+  } else {
+    audio_apply_gain_now(g_gain);
+    g_gain_target = g_gain;
     g_gain_ramp_start_ms = 0;
     g_gain_ramp_end_ms = 0;
   }
@@ -784,8 +798,13 @@ static void start_playback_internal(const char* path)
     audio_schedule_gain_ramp(g_gain, 60);
   } else if (seamless_music_handoff) {
     audio_schedule_gain_ramp(g_gain, AUDIO_FADE_TRACK_MS);
-  } else {
+  } else if (use_fade) {
     audio_schedule_gain_ramp(g_gain, AUDIO_FADE_IN_MS);
+  } else {
+    audio_apply_gain_now(g_gain);
+    g_gain_target = g_gain;
+    g_gain_ramp_start_ms = 0;
+    g_gain_ramp_end_ms = 0;
   }
 
   Serial.printf("[AUDIO] Lejátszás ELINDULT: %s (target_gain=%.4f, dac_route=%u)\n",
@@ -887,7 +906,7 @@ void audioTask(void* pv)
           // New track: reset retry state.
           g_retry_pending = false;
           g_retry_count = 0;
-          start_playback_internal(cmd.path);
+          start_playback_internal(cmd.path, g_current_start_mode);
           break;
 
         case CMD_STOP:
@@ -1036,7 +1055,7 @@ void audioTask(void* pv)
       g_retry_pending = false;
       Serial.printf("[AUDIO] Retry start (%u) (%s)\n", (unsigned)g_retry_count, g_now_path);
       // Restart with the current gain and route state.
-      audio_start_playback(g_now_path);
+      audio_start_playback_ex(g_now_path, g_current_start_mode);
     }
 
     // Random LP/HP switching scheduler.
@@ -1053,9 +1072,11 @@ void audioTask(void* pv)
   }
 }
 
-bool audio_start_playback(const char* path)
+bool audio_start_playback_ex(const char* path, AudioStartMode mode)
 {
   if (!audioCommandQueue || !path || !*path) return false;
+
+  g_current_start_mode = mode;
 
   AudioCommand c;
   c.type = CMD_PLAY;
@@ -1063,6 +1084,16 @@ bool audio_start_playback(const char* path)
   c.path[AUDIO_CMD_PATH_MAX - 1] = 0;
 
   return (xQueueSend(audioCommandQueue, &c, 0) == pdTRUE);
+}
+
+bool audio_start_playback(const char* path)
+{
+  return audio_start_playback_ex(path, AudioStartMode::Preview);
+}
+
+bool audio_start_playback(const String& path)
+{
+  return audio_start_playback(path.c_str());
 }
 
 void audio_stop_playback()
