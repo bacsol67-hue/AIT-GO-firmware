@@ -136,6 +136,12 @@ void state_calibration_invalidate() {
 }
 
 // -----------------------------------------------------------------------------
+// Calibration session state (A8.1)
+// -----------------------------------------------------------------------------
+
+static CalibrationSessionState g_cal_session;
+
+// -----------------------------------------------------------------------------
 // Filesystem paths
 // -----------------------------------------------------------------------------
 
@@ -631,4 +637,38 @@ bool state_reload_clients() {
 
 bool state_reload_active_index() {
     return load_active_index();
+}
+
+const CalibrationSessionState& state_get_calibration_session() {
+    return g_cal_session;
+}
+
+void state_set_calibration_active(bool active) {
+    g_cal_session.active = active;
+    if (!active) {
+        g_cal_session.mode = CalibrationMode::Off;
+        g_cal_session.step_index = -1;
+        g_cal_session.noise_playing = false;
+    }
+}
+
+void state_set_calibration_mode(CalibrationMode mode) {
+    g_cal_session.mode = mode;
+}
+
+void state_set_calibration_step(int step) {
+    g_cal_session.step_index = step;
+}
+
+void state_set_calibration_noise(bool playing) {
+    g_cal_session.noise_playing = playing;
+}
+
+void state_set_calibration_preview(float db, uint8_t percent) {
+    g_cal_session.preview_target_db = db;
+    g_cal_session.preview_percent = percent;
+}
+
+void state_reset_calibration_session() {
+    g_cal_session = CalibrationSessionState();
 }

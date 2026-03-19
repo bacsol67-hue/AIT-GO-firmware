@@ -17,6 +17,23 @@ bool     g_ntpSyncedThisBoot = false;
 uint32_t g_lastNtpAttemptMs = 0;
 int      g_ntpAttempts = 0;
 
+bool ntp_allowed_in_current_network_mode(bool wifiConnected) {
+  if (!wifiConnected) {
+    return false;
+  }
+
+  const wifi_mode_t mode = WiFi.getMode();
+
+  // AP-only fallback has no upstream DNS/internet, so NTP would just flood logs.
+  if (mode == WIFI_AP) {
+    return false;
+  }
+
+  // STA or AP+STA can use NTP if the station side is actually connected.
+  return (WiFi.status() == WL_CONNECTED);
+}
+
+
 bool rtc_to_tm(const m5::rtc_datetime_t& dt, struct tm& out) {
   memset(&out, 0, sizeof(out));
   out.tm_year = dt.date.year - 1900;
@@ -132,7 +149,11 @@ void timeMgr_begin() {
 }
 
 void timeMgr_loop(bool wifiConnected) {
-  if (g_ntpSyncedThisBoot || !wifiConnected) {
+  if (g_ntpSyncedThisBoot) {
+    return;
+  }
+
+  if (!ntp_allowed_in_current_network_mode(wifiConnected)) {
     return;
   }
 
@@ -176,4 +197,17 @@ void timeMgr_formatNow(String& hhmm, String& ymd) {
 
   hhmm = buf1;
   ymd  = buf2;
+}
+
+
+bool timeMgr_seed_from_browser_epoch(time_t epoch_utc) {
+  if (epoch_utc <= 0) {
+    Serial.println("[TIME] Browser seed rejected: invalid epoch");
+    return false;
+  }
+
+  set_system_time_epoch_utc(epoch_utc);
+  Serial.printf("[TIME] System time seeded from browser: %lu\n", (unsigned long)epoch_utc);
+  set_rtc_from_utc_epoch(epoch_utc);
+  return true;
 }

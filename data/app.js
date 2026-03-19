@@ -2238,6 +2238,37 @@ function setupEventListeners() {
   });
 }
 
+
+
+let browserTimeSeedSent = false;
+
+async function seedDeviceTimeFromBrowser() {
+  if (browserTimeSeedSent) return;
+  browserTimeSeedSent = true;
+
+  try {
+    const epoch = Math.floor(Date.now() / 1000);
+    const r = await fetch('/api/time/seed', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        epoch,
+        tz_offset_min: -new Date().getTimezoneOffset(),
+        source: 'browser'
+      })
+    });
+
+    if (!r.ok) {
+      console.warn('[TIME] Browser seed failed HTTP', r.status);
+      return;
+    }
+
+    console.log('[TIME] Browser time seed sent');
+  } catch (e) {
+    console.warn('[TIME] Browser seed failed', e);
+  }
+}
+
 // --- MAIN APP INITIALIZATION ---
 document.addEventListener('DOMContentLoaded', async () => {
   await initClients();
@@ -2245,6 +2276,7 @@ document.addEventListener('DOMContentLoaded', async () => {
   setupEventListeners();
   renderPage('clients', document.getElementById('nav-clients'));
   startPresenceKeepalive();
+  seedDeviceTimeFromBrowser();
   updateClock();
   setInterval(updateClock, 1000);
 });

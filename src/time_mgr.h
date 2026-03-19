@@ -15,3 +15,6 @@ bool timeMgr_readRtc(struct tm& out);
 
 // Format current local time for UI display.
 void timeMgr_formatNow(String& hhmm, String& ymd);
+
+// Seed local/system time from browser-provided UTC epoch and update RTC.
+bool timeMgr_seed_from_browser_epoch(time_t epoch_utc);

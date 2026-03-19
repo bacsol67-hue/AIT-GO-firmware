@@ -13,6 +13,7 @@
 #include "audio.h"
 #include "protocol.h"
 #include "state.h"
+#include "time_mgr.h"
 #include "ui.h"
 #include "wifi_manager.h"
 
@@ -478,8 +479,7 @@ static void handlePlay(AsyncWebServerRequest* req) {
     return;
   }
 
-  Serial.printf("[WEB] /api/play path=%s t=%lu\n", path.c_str(), millis());
-  const bool ok = audio_start_playback_ex(path.c_str(), AudioStartMode::Preview);
+  const bool ok = audio_start_playback(path.c_str());
 
   DynamicJsonDocument doc(256);
   doc["ok"] = ok;
@@ -498,7 +498,6 @@ static void handleStop(AsyncWebServerRequest* req) {
     return;
   }
 
-  Serial.printf("[WEB] /api/stop t=%lu\n", millis());
   audio_stop_playback();
   sendJson(req, 200, "{\"ok\":true}");
 }
@@ -530,7 +529,6 @@ static void handleOutput(AsyncWebServerRequest* req,
 
   const int percent = doc["percent"] | -1;
   if (percent >= 0 && percent <= 100) {
-    Serial.printf("[WEB] /api/output percent=%d t=%lu\n", percent, millis());
     audio_set_volume_percent(static_cast<uint8_t>(percent));
   }
 
@@ -657,8 +655,7 @@ static void handleCalibStart(AsyncWebServerRequest* req,
       deserializeJson(doc, buf.data) == DeserializationError::Ok;
 
   const char* file = hasValidJson ? (doc["file"] | kDefaultFile) : kDefaultFile;
-  Serial.printf("[WEB] /api/calibration/start file=%s t=%lu\n", file, millis());
-  const bool ok = audio_start_playback_ex(file, AudioStartMode::Calibration);
+  const bool ok = audio_start_playback(file);
 
   String out =
       String("{\"ok\":") + (ok ? "true" : "false") + ",\"file\":\"" + String(file) + "\"}";
@@ -705,7 +702,6 @@ static void handleCalibVolume(AsyncWebServerRequest* req,
     return;
   }
 
-  Serial.printf("[WEB] /api/calibration/volume percent=%d t=%lu\n", percent, millis());
   audio_set_volume_percent(static_cast<uint8_t>(percent));
 
   const String out = String("{\"ok\":true,\"percent\":") + String(percent) + "}";
@@ -880,6 +876,56 @@ static void handleSessionStart(AsyncWebServerRequest* req,
   sendJson(req, 200, out);
 }
 
+
+
+// -----------------------------------------------------------------------------
+// Time seed handler
+// -----------------------------------------------------------------------------
+
+static void handleTimeSeed(AsyncWebServerRequest* req,
+                           uint8_t* data,
+                           size_t len,
+                           size_t index,
+                           size_t total) {
+  if (!ensureTrainer(req)) {
+    return;
+  }
+
+  static BodyBuf buf;
+  if (index == 0) {
+    buf.reset();
+  }
+  buf.append(data, len);
+
+  if (index + len != total) {
+    return;
+  }
+
+  DynamicJsonDocument doc(256);
+  if (deserializeJson(doc, buf.data) != DeserializationError::Ok) {
+    sendJson(req, 400, "{\"error\":\"bad_json\"}");
+    return;
+  }
+
+  const long long epoch = doc["epoch"] | 0LL;
+  if (epoch <= 0) {
+    sendJson(req, 400, "{\"error\":\"bad_epoch\"}");
+    return;
+  }
+
+  Serial.printf("[WEB] /api/time/seed epoch=%lld t=%lu\n", epoch, millis());
+
+  const bool ok = timeMgr_seed_from_browser_epoch((time_t)epoch);
+
+  DynamicJsonDocument resp(128);
+  resp["ok"] = ok;
+  resp["epoch"] = epoch;
+
+  String out;
+  serializeJson(resp, out);
+  sendJson(req, ok ? 200 : 409, out);
+}
+
 // -----------------------------------------------------------------------------
 // Public API
 // -----------------------------------------------------------------------------
@@ -941,6 +987,12 @@ void web_begin(AsyncWebServer* server) {
   g_srv->on("/api/presence/leave",
             HTTP_POST,
             [](AsyncWebServerRequest* req) { sendJson(req, 200, "{\"ok\":true}"); });
+
+  g_srv->on("/api/time/seed",
+            HTTP_POST,
+            [](AsyncWebServerRequest* req) {},
+            nullptr,
+            handleTimeSeed);
 
   if (LittleFS.begin()) {
     g_calib_wired_exists = LittleFS.exists("/calibration.json");

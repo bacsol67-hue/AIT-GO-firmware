@@ -90,3 +90,32 @@ bool state_save_training_log(const String& client_id, const TrainingLog& log);
 
 bool state_reload_clients();
 bool state_reload_active_index();
+
+// -----------------------------------------------------------------------------
+// Calibration session state (A8.1)
+// -----------------------------------------------------------------------------
+
+enum class CalibrationMode : uint8_t {
+    Off = 0,
+    StepMeasurement,
+    Preview
+};
+
+struct CalibrationSessionState {
+    bool active = false;
+    CalibrationMode mode = CalibrationMode::Off;
+    int step_index = -1;
+    bool noise_playing = false;
+    float preview_target_db = 0.0f;
+    uint8_t preview_percent = 0;
+    bool dirty = false;
+};
+
+// Accessors
+const CalibrationSessionState& state_get_calibration_session();
+void state_set_calibration_active(bool active);
+void state_set_calibration_mode(CalibrationMode mode);
+void state_set_calibration_step(int step);
+void state_set_calibration_noise(bool playing);
+void state_set_calibration_preview(float db, uint8_t percent);
+void state_reset_calibration_session();
