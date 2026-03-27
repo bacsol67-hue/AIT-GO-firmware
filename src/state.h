@@ -67,6 +67,43 @@ struct TrainingLog {
     int16_t volume_offset_db_x10 = 0;
 };
 
+// Headphone-linked calibration point.
+struct CalibrationPoint {
+    float db = 0.0f;
+    float percent = 0.0f;
+};
+
+// Short metadata entry stored in the calibration index.
+struct CalibrationProfileMeta {
+    String unit_id;
+    String brand;
+    String model;
+    time_t updated_at = 0;
+};
+
+// Full calibration profile for a specific headphone unit.
+struct CalibrationProfile {
+    uint8_t schema_version = 1;
+    String unit_id;
+    String brand;
+    String model;
+    String notes;
+    time_t created_at = 0;
+    time_t updated_at = 0;
+    CalibrationPoint points[32];
+    int point_count = 0;
+    bool valid = false;
+};
+
+// Global calibration index that tracks known profiles and the active one.
+struct CalibrationIndex {
+    uint8_t schema_version = 1;
+    String active_unit_id;
+    CalibrationProfileMeta profiles[16];
+    int profile_count = 0;
+};
+
+
 // Calibration: convert target dB to output percent (0..100).
 float state_db_to_percent(float target_db);
 
@@ -91,31 +128,13 @@ bool state_save_training_log(const String& client_id, const TrainingLog& log);
 bool state_reload_clients();
 bool state_reload_active_index();
 
-// -----------------------------------------------------------------------------
-// Calibration session state (A8.1)
-// -----------------------------------------------------------------------------
 
-enum class CalibrationMode : uint8_t {
-    Off = 0,
-    StepMeasurement,
-    Preview
-};
+bool state_calibration_index_load(CalibrationIndex& out);
+bool state_calibration_index_save(const CalibrationIndex& in);
 
-struct CalibrationSessionState {
-    bool active = false;
-    CalibrationMode mode = CalibrationMode::Off;
-    int step_index = -1;
-    bool noise_playing = false;
-    float preview_target_db = 0.0f;
-    uint8_t preview_percent = 0;
-    bool dirty = false;
-};
+bool state_calibration_load_profile(const String& unit_id, CalibrationProfile& out);
+bool state_calibration_save_profile(const CalibrationProfile& profile);
 
-// Accessors
-const CalibrationSessionState& state_get_calibration_session();
-void state_set_calibration_active(bool active);
-void state_set_calibration_mode(CalibrationMode mode);
-void state_set_calibration_step(int step);
-void state_set_calibration_noise(bool playing);
-void state_set_calibration_preview(float db, uint8_t percent);
-void state_reset_calibration_session();
+bool state_calibration_set_active_profile(const String& unit_id);
+String state_calibration_get_active_unit_id();
+bool state_calibration_get_active_profile(CalibrationProfile& out);

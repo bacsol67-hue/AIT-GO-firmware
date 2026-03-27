@@ -7,6 +7,89 @@
 
 #include <algorithm>
 #include <vector>
+#include <ctype.h>
+
+static const char* CALIB_DIR = "/calibrations";
+static const char* CALIB_INDEX_FILE = "/calibrations/index.json";
+
+// -----------------------------------------------------------------------------
+// Calibration profile helpers
+// -----------------------------------------------------------------------------
+
+static String sanitize_calibration_unit_id(const String& in) {
+    String out;
+    out.reserve(in.length());
+
+    for (size_t i = 0; i < in.length(); ++i) {
+        const char ch = in[i];
+        if (isalnum(static_cast<unsigned char>(ch)) || ch == '-' || ch == '_') {
+            out += ch;
+        } else if (ch == ' ' || ch == '.' || ch == '/') {
+            out += '_';
+        }
+    }
+
+    while (out.indexOf("__") >= 0) {
+        out.replace("__", "_");
+    }
+
+    out.trim();
+    return out;
+}
+
+static String calibration_profile_path_for(const String& unit_id) {
+    String path = CALIB_DIR;
+    if (!path.endsWith("/")) {
+        path += "/";
+    }
+    path += sanitize_calibration_unit_id(unit_id);
+    path += ".json";
+    return path;
+}
+
+static bool calibration_profile_points_from_json(JsonArray arr, CalibrationProfile& out) {
+    out.point_count = 0;
+    out.valid = false;
+
+    for (JsonVariant v : arr) {
+        if (!v.is<JsonObject>()) {
+            continue;
+        }
+
+        const float db = v["db"] | NAN;
+        float pc = v["percent"] | NAN;
+        if (!isfinite(db) || !isfinite(pc)) {
+            continue;
+        }
+
+        if (out.point_count >= static_cast<int>(sizeof(out.points) / sizeof(out.points[0]))) {
+            break;
+        }
+
+        if (pc < 0.0f) pc = 0.0f;
+        if (pc > 100.0f) pc = 100.0f;
+
+        out.points[out.point_count].db = db;
+        out.points[out.point_count].percent = pc;
+        ++out.point_count;
+    }
+
+    if (out.point_count > 0) {
+        std::sort(
+            out.points,
+            out.points + out.point_count,
+            [](const CalibrationPoint& a, const CalibrationPoint& b) { return a.db < b.db; }
+        );
+        out.valid = true;
+    } else {
+        out.valid = false;
+    }
+
+    // Üres curve esetén is sikeres betöltés:
+    // a profil metaadatai ettől még érvényesek.
+    return true;
+}
+
 
 // -----------------------------------------------------------------------------
 // Calibration cache
@@ -92,13 +175,51 @@ static bool calib_load_from_fs() {
     return true;
 }
 
+
+static bool calib_load_from_active_profile() {
+    CalibrationProfile profile;
+    if (!state_calibration_get_active_profile(profile) || !profile.valid || profile.point_count <= 0) {
+        return false;
+    }
+
+    g_calib_n = 0;
+    g_calib_loaded = false;
+
+    for (int i = 0;
+         i < profile.point_count &&
+         i < static_cast<int>(sizeof(g_calib_pts) / sizeof(g_calib_pts[0]));
+         ++i) {
+        g_calib_pts[g_calib_n].db = profile.points[i].db;
+        g_calib_pts[g_calib_n].percent = profile.points[i].percent;
+        ++g_calib_n;
+    }
+
+    if (g_calib_n <= 0) {
+        return false;
+    }
+
+    std::sort(g_calib_pts, g_calib_pts + g_calib_n,
+              [](const CalibPoint& a, const CalibPoint& b) { return a.db < b.db; });
+
+    g_calib_loaded = true;
+    return true;
+}
+
+static bool calib_load_best_available() {
+    if (calib_load_from_active_profile()) {
+        return true;
+    }
+    return calib_load_from_fs();
+}
+
+
 float state_db_to_percent(float target_db) {
     if (!isfinite(target_db)) {
         return NAN;
     }
 
     if (!g_calib_loaded) {
-        (void)calib_load_from_fs();
+        (void)calib_load_best_available();
     }
 
     if (g_calib_n <= 0) {
@@ -134,12 +255,6 @@ float state_db_to_percent(float target_db) {
 void state_calibration_invalidate() {
     calib_clear();
 }
-
-// -----------------------------------------------------------------------------
-// Calibration session state (A8.1)
-// -----------------------------------------------------------------------------
-
-static CalibrationSessionState g_cal_session;
 
 // -----------------------------------------------------------------------------
 // Filesystem paths
@@ -455,8 +570,44 @@ bool state_begin() {
 
     Serial.println("[STATE] LittleFS mount OK.");
 
-    if (!LittleFS.exists(LOG_DIR)) {
-        LittleFS.mkdir(LOG_DIR);
+    // /logs könyvtár
+    {
+        File f = LittleFS.open("/logs", "r");
+        if (f) {
+            if (!f.isDirectory()) {
+                Serial.println("[STATE] /logs exists but is FILE -> removing");
+                f.close();
+                LittleFS.remove("/logs");
+            } else {
+                Serial.println("[STATE] /logs directory already exists.");
+                f.close();
+            }
+        }
+
+        if (!LittleFS.exists("/logs")) {
+            bool ok = LittleFS.mkdir("/logs");
+            Serial.printf("[STATE] mkdir /logs -> %s\n", ok ? "OK" : "FAIL");
+        }
+    }
+
+    // /calibrations könyvtár
+    {
+        File f = LittleFS.open("/calibrations", "r");
+        if (f) {
+            if (!f.isDirectory()) {
+                Serial.println("[STATE] /calibrations exists but is FILE -> removing");
+                f.close();
+                LittleFS.remove("/calibrations");
+            } else {
+                Serial.println("[STATE] /calibrations directory already exists.");
+                f.close();
+            }
+        }
+
+        if (!LittleFS.exists("/calibrations")) {
+            bool ok = LittleFS.mkdir("/calibrations");
+            Serial.printf("[STATE] mkdir /calibrations -> %s\n", ok ? "OK" : "FAIL");
+        }
     }
 
     load_config();
@@ -639,36 +790,253 @@ bool state_reload_active_index() {
     return load_active_index();
 }
 
-const CalibrationSessionState& state_get_calibration_session() {
-    return g_cal_session;
-}
 
-void state_set_calibration_active(bool active) {
-    g_cal_session.active = active;
-    if (!active) {
-        g_cal_session.mode = CalibrationMode::Off;
-        g_cal_session.step_index = -1;
-        g_cal_session.noise_playing = false;
+bool state_calibration_index_load(CalibrationIndex& out) {
+    out = CalibrationIndex();
+
+    if (!LittleFS.exists(CALIB_INDEX_FILE)) {
+        return false;
     }
+
+    File f = LittleFS.open(CALIB_INDEX_FILE, "r");
+    if (!f) {
+        return false;
+    }
+
+    DynamicJsonDocument doc(4096);
+    DeserializationError err = deserializeJson(doc, f);
+    f.close();
+
+    if (err || !doc.is<JsonObject>()) {
+        return false;
+    }
+
+    JsonObject root = doc.as<JsonObject>();
+    out.schema_version = root["schema_version"] | 1;
+    out.active_unit_id = root["active_unit_id"] | "";
+
+    if (root["profiles"].is<JsonArray>()) {
+        JsonArray arr = root["profiles"].as<JsonArray>();
+        for (JsonVariant v : arr) {
+            if (!v.is<JsonObject>()) {
+                continue;
+            }
+            if (out.profile_count >= static_cast<int>(sizeof(out.profiles) / sizeof(out.profiles[0]))) {
+                break;
+            }
+
+            JsonObject o = v.as<JsonObject>();
+            CalibrationProfileMeta& meta = out.profiles[out.profile_count];
+            meta.unit_id = o["unit_id"] | "";
+            meta.brand = o["brand"] | "";
+            meta.model = o["model"] | "";
+            meta.updated_at = o["updated_at"] | 0;
+
+            if (meta.unit_id.length() > 0) {
+                ++out.profile_count;
+            }
+        }
+    }
+
+    return true;
 }
 
-void state_set_calibration_mode(CalibrationMode mode) {
-    g_cal_session.mode = mode;
+bool state_calibration_index_save(const CalibrationIndex& in) {
+    DynamicJsonDocument doc(4096);
+    JsonObject root = doc.to<JsonObject>();
+    root["schema_version"] = in.schema_version;
+    root["active_unit_id"] = in.active_unit_id;
+
+    JsonArray arr = root.createNestedArray("profiles");
+    for (int i = 0; i < in.profile_count; ++i) {
+        const CalibrationProfileMeta& meta = in.profiles[i];
+        if (meta.unit_id.length() <= 0) {
+            continue;
+        }
+
+        JsonObject o = arr.createNestedObject();
+        o["unit_id"] = meta.unit_id;
+        o["brand"] = meta.brand;
+        o["model"] = meta.model;
+        o["updated_at"] = static_cast<long long>(meta.updated_at);
+    }
+
+    File f = LittleFS.open(CALIB_INDEX_FILE, "w");
+    if (!f) {
+        return false;
+    }
+
+    const size_t n = serializeJson(doc, f);
+    f.close();
+    return n > 0;
 }
 
-void state_set_calibration_step(int step) {
-    g_cal_session.step_index = step;
+bool state_calibration_load_profile(const String& unit_id, CalibrationProfile& out) {
+    out = CalibrationProfile();
+
+    const String clean_id = sanitize_calibration_unit_id(unit_id);
+    if (clean_id.length() <= 0) {
+        return false;
+    }
+
+    const String path = calibration_profile_path_for(clean_id);
+    if (!LittleFS.exists(path)) {
+        return false;
+    }
+
+    File f = LittleFS.open(path, "r");
+    if (!f) {
+        return false;
+    }
+
+    DynamicJsonDocument doc(4096);
+    DeserializationError err = deserializeJson(doc, f);
+    f.close();
+
+    if (err || !doc.is<JsonObject>()) {
+        return false;
+    }
+
+    JsonObject root = doc.as<JsonObject>();
+    out.schema_version = root["schema_version"] | 1;
+    out.unit_id = root["unit_id"] | clean_id;
+    out.brand = root["brand"] | "";
+    out.model = root["model"] | "";
+    out.notes = root["notes"] | "";
+    out.created_at = root["created_at"] | 0;
+    out.updated_at = root["updated_at"] | 0;
+
+    if (!root["curve"].is<JsonArray>()) {
+        return false;
+    }
+
+    return calibration_profile_points_from_json(root["curve"].as<JsonArray>(), out);
 }
 
-void state_set_calibration_noise(bool playing) {
-    g_cal_session.noise_playing = playing;
+bool state_calibration_save_profile(const CalibrationProfile& profile) {
+    const String clean_id = sanitize_calibration_unit_id(profile.unit_id);
+    if (clean_id.length() <= 0) {
+        return false;
+    }
+
+    CalibrationProfile to_save = profile;
+    to_save.unit_id = clean_id;
+
+    DynamicJsonDocument doc(4096);
+    JsonObject root = doc.to<JsonObject>();
+    root["schema_version"] = to_save.schema_version;
+    root["unit_id"] = to_save.unit_id;
+    root["brand"] = to_save.brand;
+    root["model"] = to_save.model;
+    root["notes"] = to_save.notes;
+    root["created_at"] = static_cast<long long>(to_save.created_at);
+    root["updated_at"] = static_cast<long long>(to_save.updated_at);
+
+    JsonArray curve = root.createNestedArray("curve");
+    for (int i = 0; i < to_save.point_count; ++i) {
+        JsonObject p = curve.createNestedObject();
+        p["db"] = to_save.points[i].db;
+        p["percent"] = to_save.points[i].percent;
+    }
+
+    File f = LittleFS.open(calibration_profile_path_for(clean_id), "w");
+    if (!f) {
+        return false;
+    }
+
+    const size_t n = serializeJson(doc, f);
+    f.close();
+    if (n <= 0) {
+        return false;
+    }
+
+    CalibrationIndex index;
+    state_calibration_index_load(index);
+
+    bool found = false;
+    for (int i = 0; i < index.profile_count; ++i) {
+        CalibrationProfileMeta& meta = index.profiles[i];
+        if (meta.unit_id == clean_id) {
+            meta.brand = to_save.brand;
+            meta.model = to_save.model;
+            meta.updated_at = to_save.updated_at;
+            found = true;
+            break;
+        }
+    }
+
+    if (!found && index.profile_count < static_cast<int>(sizeof(index.profiles) / sizeof(index.profiles[0]))) {
+        CalibrationProfileMeta& meta = index.profiles[index.profile_count++];
+        meta.unit_id = clean_id;
+        meta.brand = to_save.brand;
+        meta.model = to_save.model;
+        meta.updated_at = to_save.updated_at;
+    }
+
+    if (index.active_unit_id.length() <= 0) {
+        index.active_unit_id = clean_id;
+    }
+
+    const bool ok = state_calibration_index_save(index);
+    if (ok) {
+        state_calibration_invalidate();
+    }
+    return ok;
 }
 
-void state_set_calibration_preview(float db, uint8_t percent) {
-    g_cal_session.preview_target_db = db;
-    g_cal_session.preview_percent = percent;
+bool state_calibration_set_active_profile(const String& unit_id) {
+    const String clean_id = sanitize_calibration_unit_id(unit_id);
+    if (clean_id.length() <= 0) {
+        return false;
+    }
+
+    CalibrationProfile profile;
+    if (!state_calibration_load_profile(clean_id, profile)) {
+        return false;
+    }
+
+    CalibrationIndex index;
+    state_calibration_index_load(index);
+    index.active_unit_id = clean_id;
+
+    bool found = false;
+    for (int i = 0; i < index.profile_count; ++i) {
+        if (index.profiles[i].unit_id == clean_id) {
+            index.profiles[i].brand = profile.brand;
+            index.profiles[i].model = profile.model;
+            index.profiles[i].updated_at = profile.updated_at;
+            found = true;
+            break;
+        }
+    }
+
+    if (!found && index.profile_count < static_cast<int>(sizeof(index.profiles) / sizeof(index.profiles[0]))) {
+        CalibrationProfileMeta& meta = index.profiles[index.profile_count++];
+        meta.unit_id = clean_id;
+        meta.brand = profile.brand;
+        meta.model = profile.model;
+        meta.updated_at = profile.updated_at;
+    }
+
+    const bool ok = state_calibration_index_save(index);
+    if (ok) {
+        state_calibration_invalidate();
+    }
+    return ok;
 }
 
-void state_reset_calibration_session() {
-    g_cal_session = CalibrationSessionState();
+String state_calibration_get_active_unit_id() {
+    CalibrationIndex index;
+    if (!state_calibration_index_load(index)) {
+        return "";
+    }
+    return index.active_unit_id;
+}
+
+bool state_calibration_get_active_profile(CalibrationProfile& out) {
+    const String active = state_calibration_get_active_unit_id();
+    if (active.length() <= 0) {
+        return false;
+    }
+    return state_calibration_load_profile(active, out);
 }

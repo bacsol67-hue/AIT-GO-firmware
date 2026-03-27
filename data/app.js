@@ -161,6 +161,18 @@ const mockStrings = {
   "calibration_test_white_noise_btn": "Teszt fehérzaj",
   "calibration_test_music_btn": "Teszt zene",
   "calibration_test_stop_btn": "Leállítás",
+  "calibration_profile_section_title": "Fejhallgató profil",
+  "calibration_profile_active_label": "Aktív profil",
+  "calibration_profile_none": "Nincs aktív profil",
+  "calibration_profile_select_label": "Mentett profilok",
+  "calibration_profile_select_btn": "Aktivál",
+  "calibration_profile_create_title": "Új profil létrehozása",
+  "calibration_profile_unit_id": "Egyedi azonosító",
+  "calibration_profile_brand": "Márka",
+  "calibration_profile_model": "Típus",
+  "calibration_profile_notes": "Megjegyzés",
+  "calibration_profile_create_btn": "Profil létrehozása",
+  "calibration_profile_created": "Profil létrehozva és aktiválva!",
   "active_client_on_device": "Aktív kliens az eszközön",
 "no_active_client": "Nincs aktív kliens"
   },
@@ -315,6 +327,18 @@ const mockStrings = {
   "calibration_test_white_noise_btn": "Test white noise",
   "calibration_test_music_btn": "Test music",
   "calibration_test_stop_btn": "Stop",
+  "calibration_profile_section_title": "Headphone Profile",
+  "calibration_profile_active_label": "Active profile",
+  "calibration_profile_none": "No active profile",
+  "calibration_profile_select_label": "Saved profiles",
+  "calibration_profile_select_btn": "Activate",
+  "calibration_profile_create_title": "Create New Profile",
+  "calibration_profile_unit_id": "Unique ID",
+  "calibration_profile_brand": "Brand",
+  "calibration_profile_model": "Model",
+  "calibration_profile_notes": "Notes",
+  "calibration_profile_create_btn": "Create Profile",
+  "calibration_profile_created": "Profile created and activated!",
   "active_client_on_device": "Active client on device",
 "no_active_client": "No active client"
   }
@@ -1308,6 +1332,113 @@ function stopTestPlayback() {
 
 
 
+
+async function loadCalibrationProfiles() {
+  try {
+    const res = await fetch('/api/calibration/profiles', { cache: 'no-store' });
+    if (!res.ok) return { ok: false, active_unit_id: '', profiles: [] };
+    return await res.json();
+  } catch (e) {
+    console.warn('[CALIB] profile list failed', e);
+    return { ok: false, active_unit_id: '', profiles: [] };
+  }
+}
+
+async function loadActiveCalibrationProfile() {
+  try {
+    const res = await fetch('/api/calibration/profile/active', { cache: 'no-store' });
+    if (!res.ok) return null;
+    return await res.json();
+  } catch (e) {
+    console.warn('[CALIB] active profile failed', e);
+    return null;
+  }
+}
+
+async function createCalibrationProfile() {
+  const unit_id = (document.getElementById('calib-profile-unit-id')?.value || '').trim();
+  const brand   = (document.getElementById('calib-profile-brand')?.value || '').trim();
+  const model   = (document.getElementById('calib-profile-model')?.value || '').trim();
+  const notes   = (document.getElementById('calib-profile-notes')?.value || '').trim();
+
+  if (!unit_id) {
+    alert(getText('calibration_profile_unit_id') + ' kötelező.');
+    return;
+  }
+
+  const res = await fetch('/api/calibration/profile', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ unit_id, brand, model, notes })
+  });
+
+  if (!res.ok) {
+    let msg = 'Profile create failed';
+    try { msg = (await res.json()).error || msg; } catch (_) {}
+    alert(msg);
+    return;
+  }
+
+  showNotification('calibration_profile_created');
+  await refreshCalibrationProfileUi();
+}
+
+async function selectCalibrationProfile() {
+  const unit_id = document.getElementById('calib-profile-select')?.value || '';
+  if (!unit_id) return;
+
+  const res = await fetch('/api/calibration/profile/select', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ unit_id })
+  });
+
+  if (!res.ok) {
+    let msg = 'Profile select failed';
+    try { msg = (await res.json()).error || msg; } catch (_) {}
+    alert(msg);
+    return;
+  }
+
+  await refreshCalibrationProfileUi();
+}
+
+async function refreshCalibrationProfileUi() {
+  const listData = await loadCalibrationProfiles();
+  const activeData = await loadActiveCalibrationProfile();
+
+  const activeLabel = document.getElementById('calib-active-profile');
+  const selectEl = document.getElementById('calib-profile-select');
+
+  if (activeLabel) {
+    if (activeData && activeData.unit_id) {
+      const txt = `${activeData.brand || ''} ${activeData.model || ''} (${activeData.unit_id})`.trim();
+      activeLabel.textContent = txt;
+    } else {
+      activeLabel.textContent = getText('calibration_profile_none');
+    }
+  }
+
+  if (selectEl) {
+    selectEl.innerHTML = '';
+    const items = Array.isArray(listData.profiles) ? listData.profiles : [];
+    if (!items.length) {
+      const opt = document.createElement('option');
+      opt.value = '';
+      opt.textContent = getText('calibration_profile_none');
+      selectEl.appendChild(opt);
+    } else {
+      items.forEach(p => {
+        const opt = document.createElement('option');
+        opt.value = p.unit_id;
+        opt.textContent = `${p.brand || ''} ${p.model || ''} (${p.unit_id})`.trim();
+        if (p.unit_id === listData.active_unit_id) opt.selected = true;
+        selectEl.appendChild(opt);
+      });
+    }
+  }
+}
+
 // Kalibrációs oldal fő render
 function renderCalibrationPage() {
   const contentArea = document.getElementById('content-area');
@@ -1319,6 +1450,50 @@ function renderCalibrationPage() {
         <h2>${t('calib_title')}</h2>
         <p>${t('calib_instructions')}</p>
       </header>
+
+
+<section class="card">
+  <header class="card-header">
+    <h3>${t('calibration_profile_section_title')}</h3>
+  </header>
+  <div class="card-body">
+    <p><strong>${t('calibration_profile_active_label')}:</strong>
+       <span id="calib-active-profile">${t('calibration_profile_none')}</span></p>
+
+    <div class="grid" style="grid-template-columns: 2fr auto; align-items:end; margin-bottom:1rem;">
+      <label>
+        ${t('calibration_profile_select_label')}
+        <select id="calib-profile-select"></select>
+      </label>
+      <button class="btn btn-secondary" data-action="select-calibration-profile">
+        ${t('calibration_profile_select_btn')}
+      </button>
+    </div>
+
+    <div>
+      <h4>${t('calibration_profile_create_title')}</h4>
+      <div class="grid" style="grid-template-columns: repeat(auto-fit, minmax(180px,1fr));">
+        <label>${t('calibration_profile_unit_id')}
+          <input id="calib-profile-unit-id" type="text" placeholder="pl. AKG-K92-01">
+        </label>
+        <label>${t('calibration_profile_brand')}
+          <input id="calib-profile-brand" type="text" placeholder="AKG">
+        </label>
+        <label>${t('calibration_profile_model')}
+          <input id="calib-profile-model" type="text" placeholder="K92">
+        </label>
+      </div>
+      <label>${t('calibration_profile_notes')}
+        <input id="calib-profile-notes" type="text">
+      </label>
+      <div style="margin-top:0.75rem;">
+        <button class="btn" data-action="create-calibration-profile">
+          ${t('calibration_profile_create_btn')}
+        </button>
+      </div>
+    </div>
+  </div>
+</section>
 
       <!-- 1. Kártya: tényleges kalibráció (20–90% lépések) -->
       <section class="card">
@@ -2179,6 +2354,8 @@ function setupEventListeners() {
         'test-white-noise': () => startTestWhiteNoise(),
         'test-music': () => startTestMusic(),
         'test-stop': () => stopTestPlayback(),
+        'create-calibration-profile': () => createCalibrationProfile(),
+        'select-calibration-profile': () => selectCalibrationProfile(),
       };
       if (actions[action]) actions[action]();
     }

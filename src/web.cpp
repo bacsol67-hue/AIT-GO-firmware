@@ -7,13 +7,13 @@
 #include <M5Unified.h>
 #include <SD.h>
 #include <math.h>
+#include <time.h>
 
 #include <vector>
 
 #include "audio.h"
 #include "protocol.h"
 #include "state.h"
-#include "time_mgr.h"
 #include "ui.h"
 #include "wifi_manager.h"
 
@@ -479,6 +479,7 @@ static void handlePlay(AsyncWebServerRequest* req) {
     return;
   }
 
+  Serial.printf("[WEB] /api/play path=%s t=%lu\n", path.c_str(), millis());
   const bool ok = audio_start_playback(path.c_str());
 
   DynamicJsonDocument doc(256);
@@ -498,6 +499,7 @@ static void handleStop(AsyncWebServerRequest* req) {
     return;
   }
 
+  Serial.printf("[WEB] /api/stop t=%lu\n", millis());
   audio_stop_playback();
   sendJson(req, 200, "{\"ok\":true}");
 }
@@ -529,6 +531,7 @@ static void handleOutput(AsyncWebServerRequest* req,
 
   const int percent = doc["percent"] | -1;
   if (percent >= 0 && percent <= 100) {
+    Serial.printf("[WEB] /api/output percent=%d t=%lu\n", percent, millis());
     audio_set_volume_percent(static_cast<uint8_t>(percent));
   }
 
@@ -579,53 +582,135 @@ static void handleCalibPost(AsyncWebServerRequest* req,
     return;
   }
 
-  static File writeFile;
-  static String path;
-
+  static BodyBuf buf;
   if (index == 0) {
-    if (!LittleFS.begin()) {
-      Serial.println("[CALIB] LittleFS.begin() FAIL");
-      sendJson(req, 500, "{\"error\":\"fs\"}");
-      return;
-    }
-
-    const char* calibFile = getCalibFileForCurrentOutput();
-    path = calibFile;
-    Serial.printf("[CALIB] Saving calibration to %s ...\n", calibFile);
-
-    writeFile = LittleFS.open(calibFile, "w");
-    if (!writeFile) {
-      Serial.println("[CALIB] open() for write FAILED");
-      sendJson(req, 500, "{\"error\":\"open\"}");
-      return;
-    }
+    buf.reset();
   }
-
-  if (!writeFile) {
-    sendJson(req, 500, "{\"error\":\"open\"}");
-    return;
-  }
-
-  writeFile.write(data, len);
+  buf.append(data, len);
 
   if (index + len != total) {
     return;
   }
 
-  writeFile.close();
-  Serial.printf("[CALIB] Calibration saved to %s, %u bytes.\n",
-                path.c_str(),
-                static_cast<unsigned>(total));
+  DynamicJsonDocument doc(4096);
+  if (deserializeJson(doc, buf.data) != DeserializationError::Ok || !doc.is<JsonArray>()) {
+    sendJson(req, 400, "{\"error\":\"bad_json\"}");
+    return;
+  }
 
-  if (path == "/calibration.json") {
+  CalibrationProfile activeProfile;
+  bool hasActiveProfile = state_calibration_get_active_profile(activeProfile);
+
+  Serial.printf("[CALIB] active profile available -> %s\n", hasActiveProfile ? "YES" : "NO");
+  if (hasActiveProfile) {
+    Serial.printf("[CALIB] active profile id = %s\n", activeProfile.unit_id.c_str());
+  }
+
+  if (hasActiveProfile) {
+    JsonArray arr = doc.as<JsonArray>();
+
+    activeProfile.point_count = 0;
+    activeProfile.valid = false;
+
+    for (JsonVariant v : arr) {
+      if (!v.is<JsonObject>()) {
+        continue;
+      }
+
+      const float db = v["db"] | NAN;
+      float pc = v["percent"] | NAN;
+      if (!isfinite(db) || !isfinite(pc)) {
+        continue;
+      }
+
+      if (activeProfile.point_count >= static_cast<int>(sizeof(activeProfile.points) / sizeof(activeProfile.points[0]))) {
+        break;
+      }
+
+      if (pc < 0.0f) pc = 0.0f;
+      if (pc > 100.0f) pc = 100.0f;
+
+      activeProfile.points[activeProfile.point_count].db = db;
+      activeProfile.points[activeProfile.point_count].percent = pc;
+      ++activeProfile.point_count;
+    }
+
+    if (activeProfile.point_count > 0) {
+      std::sort(
+          activeProfile.points,
+          activeProfile.points + activeProfile.point_count,
+          [](const CalibrationPoint& a, const CalibrationPoint& b) { return a.db < b.db; });
+      activeProfile.valid = true;
+    } else {
+      activeProfile.valid = false;
+    }
+
+    const time_t nowEpoch = time(nullptr);
+    if (activeProfile.created_at <= 0) {
+      activeProfile.created_at = nowEpoch;
+    }
+    activeProfile.updated_at = nowEpoch;
+
+    bool save_ok = state_calibration_save_profile(activeProfile);
+    Serial.printf("[CALIB] save active profile %s -> %s\n",
+                  activeProfile.unit_id.c_str(),
+                  save_ok ? "OK" : "FAIL");
+
+    if (!save_ok) {
+      sendJson(req, 500, "{\"error\":\"save_failed\"}");
+      return;
+    }
+
     g_calib_wired_exists = true;
     g_calib_bt_exists = false;
+    state_calibration_invalidate();
 
-    // Force the dB-to-percent conversion cache to use the updated curve.
+    Serial.printf("[CALIB] Calibration saved to active profile %s, %u bytes.\n",
+                  activeProfile.unit_id.c_str(),
+                  static_cast<unsigned>(buf.data.length()));
+
+    DynamicJsonDocument resp(256);
+    resp["ok"] = true;
+    resp["mode"] = "profile";
+    resp["unit_id"] = activeProfile.unit_id;
+
+    String out;
+    serializeJson(resp, out);
+    sendJson(req, 200, out);
+    return;
+  }
+
+  // Legacy fallback: keep the old single-file calibration path when no active profile exists.
+  if (!LittleFS.begin()) {
+    Serial.println("[CALIB] LittleFS.begin() FAIL");
+    sendJson(req, 500, "{\"error\":\"fs\"}");
+    return;
+  }
+
+  const char* calibFile = getCalibFileForCurrentOutput();
+  Serial.printf("[CALIB] Saving calibration to %s ...\n", calibFile);
+
+  File writeFile = LittleFS.open(calibFile, "w");
+  if (!writeFile) {
+    Serial.println("[CALIB] open() for write FAILED");
+    sendJson(req, 500, "{\"error\":\"open\"}");
+    return;
+  }
+
+  writeFile.print(buf.data);
+  writeFile.close();
+
+  Serial.printf("[CALIB] Calibration saved to %s, %u bytes.\n",
+                calibFile,
+                static_cast<unsigned>(buf.data.length()));
+
+  if (String(calibFile) == "/calibration.json") {
+    g_calib_wired_exists = true;
+    g_calib_bt_exists = false;
     state_calibration_invalidate();
   }
 
-  sendJson(req, 200, "{\"ok\":true}");
+  sendJson(req, 200, "{\"ok\":true,\"mode\":\"legacy\"}");
 }
 
 static void handleCalibStart(AsyncWebServerRequest* req,
@@ -655,6 +740,7 @@ static void handleCalibStart(AsyncWebServerRequest* req,
       deserializeJson(doc, buf.data) == DeserializationError::Ok;
 
   const char* file = hasValidJson ? (doc["file"] | kDefaultFile) : kDefaultFile;
+  Serial.printf("[WEB] /api/calibration/start file=%s t=%lu\n", file, millis());
   const bool ok = audio_start_playback(file);
 
   String out =
@@ -702,9 +788,191 @@ static void handleCalibVolume(AsyncWebServerRequest* req,
     return;
   }
 
+  Serial.printf("[WEB] /api/calibration/volume percent=%d t=%lu\n", percent, millis());
   audio_set_volume_percent(static_cast<uint8_t>(percent));
 
   const String out = String("{\"ok\":true,\"percent\":") + String(percent) + "}";
+  sendJson(req, 200, out);
+}
+
+
+// -----------------------------------------------------------------------------
+// Calibration profile handlers
+// -----------------------------------------------------------------------------
+
+static void handleCalibProfilesGet(AsyncWebServerRequest* req) {
+  if (!ensureTrainer(req)) {
+    return;
+  }
+
+  CalibrationIndex index;
+  state_calibration_index_load(index);
+
+  DynamicJsonDocument doc(4096);
+  doc["ok"] = true;
+  doc["active_unit_id"] = index.active_unit_id;
+
+  JsonArray arr = doc.createNestedArray("profiles");
+  for (int i = 0; i < index.profile_count; ++i) {
+    const CalibrationProfileMeta& meta = index.profiles[i];
+    JsonObject o = arr.createNestedObject();
+    o["unit_id"] = meta.unit_id;
+    o["brand"] = meta.brand;
+    o["model"] = meta.model;
+    o["updated_at"] = static_cast<long long>(meta.updated_at);
+  }
+
+  String out;
+  serializeJson(doc, out);
+  sendJson(req, 200, out);
+}
+
+static void handleCalibActiveProfileGet(AsyncWebServerRequest* req) {
+  if (!ensureTrainer(req)) {
+    return;
+  }
+
+  CalibrationProfile profile;
+  if (!state_calibration_get_active_profile(profile)) {
+    sendJson(req, 404, "{\"error\":\"no_active_profile\"}");
+    return;
+  }
+
+  DynamicJsonDocument doc(4096);
+  doc["ok"] = true;
+  doc["unit_id"] = profile.unit_id;
+  doc["brand"] = profile.brand;
+  doc["model"] = profile.model;
+  doc["notes"] = profile.notes;
+  doc["created_at"] = static_cast<long long>(profile.created_at);
+  doc["updated_at"] = static_cast<long long>(profile.updated_at);
+
+  JsonArray curve = doc.createNestedArray("curve");
+  for (int i = 0; i < profile.point_count; ++i) {
+    JsonObject p = curve.createNestedObject();
+    p["db"] = profile.points[i].db;
+    p["percent"] = profile.points[i].percent;
+  }
+
+  String out;
+  serializeJson(doc, out);
+  sendJson(req, 200, out);
+}
+
+static void handleCalibProfileSelect(AsyncWebServerRequest* req,
+                                     uint8_t* data,
+                                     size_t len,
+                                     size_t index,
+                                     size_t total) {
+  if (!ensureTrainer(req)) {
+    return;
+  }
+
+  static BodyBuf buf;
+  if (index == 0) {
+    buf.reset();
+  }
+  buf.append(data, len);
+
+  if (index + len != total) {
+    return;
+  }
+
+  DynamicJsonDocument doc(256);
+  if (deserializeJson(doc, buf.data) != DeserializationError::Ok) {
+    sendJson(req, 400, "{\"error\":\"bad_json\"}");
+    return;
+  }
+
+  const String unit_id = doc["unit_id"] | "";
+  if (unit_id.length() <= 0) {
+    sendJson(req, 400, "{\"error\":\"missing_unit_id\"}");
+    return;
+  }
+
+  if (!state_calibration_set_active_profile(unit_id)) {
+    sendJson(req, 404, "{\"error\":\"profile_not_found\"}");
+    return;
+  }
+
+  DynamicJsonDocument resp(256);
+  resp["ok"] = true;
+  resp["unit_id"] = unit_id;
+
+  String out;
+  serializeJson(resp, out);
+  sendJson(req, 200, out);
+}
+
+static void handleCalibProfileCreate(AsyncWebServerRequest* req,
+                                     uint8_t* data,
+                                     size_t len,
+                                     size_t index,
+                                     size_t total) {
+  if (!ensureTrainer(req)) {
+    return;
+  }
+
+  static BodyBuf buf;
+  if (index == 0) {
+    buf.reset();
+  }
+  buf.append(data, len);
+
+  if (index + len != total) {
+    return;
+  }
+
+  Serial.printf("[CALIB_PROFILE] chunk len=%u index=%u total=%u\n",
+                static_cast<unsigned>(len),
+                static_cast<unsigned>(index),
+                static_cast<unsigned>(total));
+  Serial.println("[CALIB_PROFILE] RAW BODY START");
+  Serial.println(buf.data);
+  Serial.println("[CALIB_PROFILE] RAW BODY END");
+
+  DynamicJsonDocument doc(1024);
+  if (deserializeJson(doc, buf.data) != DeserializationError::Ok) {
+    sendJson(req, 400, "{\"error\":\"bad_json\"}");
+    return;
+  }
+
+  CalibrationProfile profile;
+  profile.unit_id = doc["unit_id"] | "";
+  profile.brand = doc["brand"] | "";
+  profile.model = doc["model"] | "";
+  profile.notes = doc["notes"] | "";
+  profile.schema_version = 1;
+  profile.point_count = 0;
+  profile.valid = false;
+
+  if (profile.unit_id.length() <= 0) {
+    sendJson(req, 400, "{\"error\":\"missing_unit_id\"}");
+    return;
+  }
+
+  const time_t nowEpoch = time(nullptr);
+  profile.created_at = nowEpoch;
+  profile.updated_at = nowEpoch;
+
+  if (!state_calibration_save_profile(profile)) {
+    sendJson(req, 500, "{\"error\":\"save_failed\"}");
+    return;
+  }
+
+  if (!state_calibration_set_active_profile(profile.unit_id)) {
+    sendJson(req, 500, "{\"error\":\"activate_failed\"}");
+    return;
+  }
+
+  DynamicJsonDocument resp(256);
+  resp["ok"] = true;
+  resp["unit_id"] = profile.unit_id;
+  resp["brand"] = profile.brand;
+  resp["model"] = profile.model;
+
+  String out;
+  serializeJson(resp, out);
   sendJson(req, 200, out);
 }
 
@@ -876,56 +1144,6 @@ static void handleSessionStart(AsyncWebServerRequest* req,
   sendJson(req, 200, out);
 }
 
-
-
-// -----------------------------------------------------------------------------
-// Time seed handler
-// -----------------------------------------------------------------------------
-
-static void handleTimeSeed(AsyncWebServerRequest* req,
-                           uint8_t* data,
-                           size_t len,
-                           size_t index,
-                           size_t total) {
-  if (!ensureTrainer(req)) {
-    return;
-  }
-
-  static BodyBuf buf;
-  if (index == 0) {
-    buf.reset();
-  }
-  buf.append(data, len);
-
-  if (index + len != total) {
-    return;
-  }
-
-  DynamicJsonDocument doc(256);
-  if (deserializeJson(doc, buf.data) != DeserializationError::Ok) {
-    sendJson(req, 400, "{\"error\":\"bad_json\"}");
-    return;
-  }
-
-  const long long epoch = doc["epoch"] | 0LL;
-  if (epoch <= 0) {
-    sendJson(req, 400, "{\"error\":\"bad_epoch\"}");
-    return;
-  }
-
-  Serial.printf("[WEB] /api/time/seed epoch=%lld t=%lu\n", epoch, millis());
-
-  const bool ok = timeMgr_seed_from_browser_epoch((time_t)epoch);
-
-  DynamicJsonDocument resp(128);
-  resp["ok"] = ok;
-  resp["epoch"] = epoch;
-
-  String out;
-  serializeJson(resp, out);
-  sendJson(req, ok ? 200 : 409, out);
-}
-
 // -----------------------------------------------------------------------------
 // Public API
 // -----------------------------------------------------------------------------
@@ -954,6 +1172,18 @@ void web_begin(AsyncWebServer* server) {
             nullptr,
             handleOutput);
 
+g_srv->on("/api/calibration/profiles", HTTP_GET, handleCalibProfilesGet);
+g_srv->on("/api/calibration/profile/active", HTTP_GET, handleCalibActiveProfileGet);
+g_srv->on("/api/calibration/profile/select",
+          HTTP_POST,
+          [](AsyncWebServerRequest* req) {},
+          nullptr,
+          handleCalibProfileSelect);
+g_srv->on("/api/calibration/profile",
+          HTTP_POST,
+          [](AsyncWebServerRequest* req) {},
+          nullptr,
+          handleCalibProfileCreate);
   g_srv->on("/api/calibration", HTTP_GET, handleCalibGet);
   g_srv->on("/api/calibration",
             HTTP_POST,
@@ -987,12 +1217,6 @@ void web_begin(AsyncWebServer* server) {
   g_srv->on("/api/presence/leave",
             HTTP_POST,
             [](AsyncWebServerRequest* req) { sendJson(req, 200, "{\"ok\":true}"); });
-
-  g_srv->on("/api/time/seed",
-            HTTP_POST,
-            [](AsyncWebServerRequest* req) {},
-            nullptr,
-            handleTimeSeed);
 
   if (LittleFS.begin()) {
     g_calib_wired_exists = LittleFS.exists("/calibration.json");
