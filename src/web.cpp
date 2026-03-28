@@ -17,6 +17,37 @@
 #include "ui.h"
 #include "wifi_manager.h"
 
+#include <Preferences.h>
+Preferences prefs;
+
+String getStoredSN() {
+  prefs.begin("device", true);
+  String sn = prefs.getString("sn", "");
+  prefs.end();
+  return sn;
+}
+
+String generateSN() {
+  uint64_t chipid = ESP.getEfuseMac();
+  uint32_t shortid = (uint32_t)(chipid & 0xFFFFFF);
+  char buf[10];
+  sprintf(buf, "GO-%06X", shortid);
+  return String(buf);
+}
+
+String ensureSN() {
+  String sn = getStoredSN();
+  if (sn.length() > 0) return sn;
+
+  sn = generateSN();
+  prefs.begin("device", false);
+  prefs.putString("sn", sn);
+  prefs.end();
+  return sn;
+}
+
+
+
 // -----------------------------------------------------------------------------
 // Module state
 // -----------------------------------------------------------------------------
@@ -412,6 +443,16 @@ static void handleStatus(AsyncWebServerRequest* req) {
   doc["calib_wired"] = g_calib_wired_exists;
   doc["calib_bt"] = false;
   doc["calib_ready"] = g_calib_wired_exists;
+
+  WifiStatus wifiSt = wifi_get_status();
+  doc["ap_ssid"] = String("AIT-GO-") + ensureSN().substring(3);
+  doc["fw_version"] = AITGO_FIRMWARE_VERSION;
+  doc["mac"] = WiFi.macAddress();
+  {
+    String macNoColon = WiFi.macAddress();
+    macNoColon.replace(":", "");
+    doc["serial_number"] = ensureSN();
+  }
 
   const int activeIdx = state_get_active_client_idx();
   doc["active_idx"] = activeIdx;

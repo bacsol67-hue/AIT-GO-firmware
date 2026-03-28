@@ -506,37 +506,42 @@ let isTestPlaybackActive    = false;  // kalibrációs fehérzaj / teszt zene
 // MÓDOSÍTOTT: eszköz állapotának lekérése az /api/status-ról
 // Eszköz állapotának lekérése az /api/status-ról
 async function fetchDeviceStatus() {
-  try {
-    const r = await fetch('/api/status', { cache: 'no-store' });
-    if (!r.ok) throw new Error('HTTP ' + r.status);
-    const s = await r.json();
+  const r = await fetch('/api/status', { cache: 'no-store' });
+  if (!r.ok) throw new Error('HTTP ' + r.status);
+  const s = await r.json();
 
-    return {
-      // fejhallgató jelenleg csatlakoztatva-e (BT vagy jack)
-      hp_connected: !!s.hp_connected,
+  lastDeviceContactTs = Date.now();
+  setHeaderConnectionStatus('online', s.ap_ssid || '');
 
-      // eszköz akku %
-      dev_batt: (typeof s.dev_batt === 'number') ? s.dev_batt : null,
+  const activeId =
+    s.active_client_id ??
+    s.activeClientId ??
+    s.active_idx ??
+    s.active_client ??
+    s.activeClient ??
+    null;
 
-      // fejhallgató kalibráció állapota
-      calib_ready: !!s.calib_ready,
+  let activeName =
+    s.active_client_name ??
+    s.activeClientName ??
+    s.active_name ??
+    s.client_name ??
+    s.clientName ??
+    null;
 
-      // aktív kliens az eszközön
-      active_client_id:   s.active_client_id   || null,
-      active_client_name: s.active_client_name || null,
-    };
-  } catch (e) {
-    console.warn('[Status] Failed to load from device', e);
-    return {
-      hp_connected: false,
-      dev_batt: null,
-      calib_ready: false,
-      active_client_id: null,
-      active_client_name: null,
-    };
+  if (!activeName && activeId !== null && Array.isArray(mockClients)) {
+    const found = mockClients.find(c => String(c.id) === String(activeId));
+    if (found && found.name) activeName = found.name;
   }
-}
 
+  return {
+    hp_connected: !!(s.hp_connected ?? s.headphone_connected ?? s.hp_inserted ?? s.bt_connected),
+    dev_batt: (typeof (s.dev_batt ?? s.device_battery) === 'number') ? (s.dev_batt ?? s.device_battery) : null,
+    calib_ready: !!(s.calib_ready ?? s.calibration_ready ?? s.calib_wired),
+    active_client_id: activeId,
+    active_client_name: activeName || null,
+  };
+}
 
 // --- Presence keepalive a tréner módhoz ---
 let __presenceTimer = null;
@@ -1358,67 +1363,39 @@ async function loadActiveCalibrationProfile() {
 async function createCalibrationProfile() {
   const unit_id = (document.getElementById('calib-profile-unit-id')?.value || '').trim();
   const brand   = (document.getElementById('calib-profile-brand')?.value || '').trim();
-  const model   = (document.getElementById('calib-profile-model')?.value || '').trim();
   const notes   = (document.getElementById('calib-profile-notes')?.value || '').trim();
-
-  if (!unit_id) {
-    alert(getText('calibration_profile_unit_id') + ' kötelező.');
-    return;
-  }
-
+  if (!unit_id) { alert(getText('calibration_profile_unit_id') + ' kötelező.'); return; }
   const res = await fetch('/api/calibration/profile', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ unit_id, brand, model, notes })
+    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ unit_id, brand, model: '', notes })
   });
-
-  if (!res.ok) {
-    let msg = 'Profile create failed';
-    try { msg = (await res.json()).error || msg; } catch (_) {}
-    alert(msg);
-    return;
-  }
-
+  if (!res.ok) { let msg='Profile create failed'; try { msg=(await res.json()).error || msg; } catch(_){} alert(msg); return; }
   showNotification('calibration_profile_created');
   await refreshCalibrationProfileUi();
+  await refreshMeasurementProfileLabel();
+  toggleNewProfileForm(false);
+  ['calib-profile-unit-id','calib-profile-brand','calib-profile-notes'].forEach(id => { const el=document.getElementById(id); if (el) el.value=''; });
 }
 
 async function selectCalibrationProfile() {
   const unit_id = document.getElementById('calib-profile-select')?.value || '';
   if (!unit_id) return;
-
   const res = await fetch('/api/calibration/profile/select', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ unit_id })
+    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ unit_id })
   });
-
-  if (!res.ok) {
-    let msg = 'Profile select failed';
-    try { msg = (await res.json()).error || msg; } catch (_) {}
-    alert(msg);
-    return;
-  }
-
+  if (!res.ok) { let msg='Profile select failed'; try { msg=(await res.json()).error || msg; } catch(_){} alert(msg); return; }
   await refreshCalibrationProfileUi();
+  await loadCalibrationFromDevice();
+  await refreshMeasurementProfileLabel();
+  calibrationStarted = false;
+  updateCalibrationStartButtonState();
 }
 
 async function refreshCalibrationProfileUi() {
   const listData = await loadCalibrationProfiles();
   const activeData = await loadActiveCalibrationProfile();
-
   const activeLabel = document.getElementById('calib-active-profile');
   const selectEl = document.getElementById('calib-profile-select');
-
-  if (activeLabel) {
-    if (activeData && activeData.unit_id) {
-      const txt = `${activeData.brand || ''} ${activeData.model || ''} (${activeData.unit_id})`.trim();
-      activeLabel.textContent = txt;
-    } else {
-      activeLabel.textContent = getText('calibration_profile_none');
-    }
-  }
-
+  if (activeLabel) activeLabel.textContent = getProfileLabel(activeData);
   if (selectEl) {
     selectEl.innerHTML = '';
     const items = Array.isArray(listData.profiles) ? listData.profiles : [];
@@ -1431,7 +1408,7 @@ async function refreshCalibrationProfileUi() {
       items.forEach(p => {
         const opt = document.createElement('option');
         opt.value = p.unit_id;
-        opt.textContent = `${p.brand || ''} ${p.model || ''} (${p.unit_id})`.trim();
+        opt.textContent = getProfileLabel(p);
         if (p.unit_id === listData.active_unit_id) opt.selected = true;
         selectEl.appendChild(opt);
       });
@@ -1439,10 +1416,169 @@ async function refreshCalibrationProfileUi() {
   }
 }
 
+const CALIB_UI_FW_FALLBACK = "v0.1.01";
+let calibrationStarted = false;
+
+let lastDeviceContactTs = 0;
+
+
+function clearCalibrationSectionI() {
+  const ids = ['calib-fw-version','calib-sn','calib-mac-address'];
+  ids.forEach(id => {
+    const el = document.getElementById(id);
+    if (el) el.textContent = '—';
+  });
+
+  const hpEl = document.getElementById('calib-hp-state');
+  const battEl = document.getElementById('calib-device-batt');
+  const calEl = document.getElementById('calib-calib-state');
+
+  if (hpEl) {
+    hpEl.textContent = 'Nincs kapcsolat';
+    hpEl.className = 'status-realtime-value warn';
+  }
+  if (battEl) {
+    battEl.textContent = '—';
+    battEl.className = 'status-realtime-value warn';
+  }
+  if (calEl) {
+    calEl.textContent = 'Nincs kapcsolat';
+    calEl.className = 'status-realtime-value warn';
+  }
+}
+function setHeaderConnectionStatus(state, label = '') {
+  const el = document.getElementById('header-connection-status');
+  if (!el) return;
+
+  el.className = `connection-badge ${state}`;
+  if (state === 'online') {
+    el.textContent = label ? `ONLINE · ${label}` : 'ONLINE';
+  } else if (state === 'offline') {
+    el.textContent = 'OFFLINE';
+  } else {
+    el.textContent = 'KAPCSOLAT…';
+  }
+}
+
+
+async function fetchDeviceIdentity() {
+  const r = await fetch('/api/status', { cache: 'no-store' });
+  if (!r.ok) throw new Error('HTTP ' + r.status);
+  const s = await r.json();
+
+  lastDeviceContactTs = Date.now();
+  setHeaderConnectionStatus('online', s.ap_ssid || '');
+
+  return {
+    ap_ssid: s.ap_ssid || null,
+    fw_version: s.fw_version || null,
+    build_date: s.build_date || s.build || s.fw_date || null,
+    serial_number: s.serial_number || s.sn || null,
+    mac: s.mac || null,
+  };
+}
+
+async function refreshCalibrationSectionI() {
+  try {
+    const [id, st] = await Promise.all([fetchDeviceIdentity(), fetchDeviceStatus()]);
+
+    const fwEl = document.getElementById('calib-fw-version');
+    const snEl = document.getElementById('calib-sn');
+    const macEl = document.getElementById('calib-mac-address');
+    const hpEl = document.getElementById('calib-hp-state');
+    const battEl = document.getElementById('calib-device-batt');
+    const calEl = document.getElementById('calib-calib-state');
+
+    if (fwEl) fwEl.textContent = id.build_date ? `${id.fw_version} | ${id.build_date}` : (id.fw_version || '—');
+    if (snEl) snEl.textContent = id.serial_number || '—';
+    if (macEl) macEl.textContent = id.mac || '—';
+
+    if (hpEl) {
+      hpEl.textContent = st.hp_connected ? getText('modal_bt_connected') : getText('modal_bt_disconnected');
+      hpEl.className = st.hp_connected ? 'status-realtime-value ok' : 'status-realtime-value warn';
+    }
+    if (battEl) {
+      battEl.textContent = st.dev_batt !== null ? `${st.dev_batt}%` : getText('modal_battery_unknown');
+      battEl.className = (st.dev_batt !== null && st.dev_batt < 20) ? 'status-realtime-value warn' : 'status-realtime-value ok';
+    }
+    if (calEl) {
+      calEl.textContent = st.calib_ready ? getText('modal_calibration_ready') : getText('modal_calibration_missing');
+      calEl.className = st.calib_ready ? 'status-realtime-value ok' : 'status-realtime-value warn';
+    }
+  } catch (e) {
+    setHeaderConnectionStatus('offline');
+    clearCalibrationSectionI();
+  }
+}
+
+function getProfileLabel(profile) {
+  if (!profile) return getText('calibration_profile_none');
+  const brand = profile.brand || '';
+  const model = profile.model || '';
+  const unit = profile.unit_id || '';
+  const left = `${brand}${model ? ' ' + model : ''}`.trim();
+  if (left && unit) return `${left} (${unit})`;
+  return left || unit || getText('calibration_profile_none');
+}
+
+function toggleNewProfileForm(show) { const box = document.getElementById('new-profile-box'); if (box) box.classList.toggle('hidden', !show); }
+
+function getCalibrationStatsHtml() {
+  if (!Array.isArray(calibrationData) || calibrationData.length === 0) return `<div class="measure-kpi-grid compact"><div class="measure-kpi-box"><span>Mérési pontok</span><strong>0</strong></div><div class="measure-kpi-box"><span>Min / Max</span><strong>-</strong></div><div class="measure-kpi-box"><span>Tartomány</span><strong>-</strong></div></div>`;
+  const values = calibrationData.map(p => Number(p.db)).filter(v => !isNaN(v));
+  if (!values.length) return `<div class="measure-kpi-grid compact"><div class="measure-kpi-box"><span>Mérési pontok</span><strong>0</strong></div><div class="measure-kpi-box"><span>Min / Max</span><strong>-</strong></div><div class="measure-kpi-box"><span>Tartomány</span><strong>-</strong></div></div>`;
+  const min = Math.min(...values), max = Math.max(...values);
+  return `<div class="measure-kpi-grid compact"><div class="measure-kpi-box"><span>Mérési pontok</span><strong>${values.length}</strong></div><div class="measure-kpi-box"><span>Min / Max</span><strong>${min.toFixed(1)} / ${max.toFixed(1)} dB</strong></div><div class="measure-kpi-box"><span>Tartomány</span><strong>${(max-min).toFixed(1)} dB</strong></div></div>`;
+}
+
+async function refreshMeasurementProfileLabel() {
+  const activeData = await loadActiveCalibrationProfile();
+  const label = getProfileLabel(activeData);
+  ['measure-active-profile','profile-active-line','calib-active-profile'].forEach(id => {
+    const el = document.getElementById(id);
+    if (el) el.textContent = label;
+  });
+}
+
+function updateCalibrationStartButtonState() {
+  const btn = document.getElementById('start-calibration-btn');
+  if (!btn) return;
+  if (calibrationStarted) {
+    btn.disabled = true;
+    btn.classList.add('is-disabled');
+    btn.textContent = 'Mérés folyamatban…';
+  } else {
+    btn.disabled = false;
+    btn.classList.remove('is-disabled');
+    btn.textContent = getText('calib_start_btn');
+  }
+}
+
+function updateMeasureCurrentPercentLabel() {
+  const el = document.getElementById('measure-current-percent');
+  if (!el) return;
+  if (currentCalibStepIndex < CALIB_STEPS.length) {
+    el.textContent = `${CALIB_STEPS[currentCalibStepIndex]}%`;
+  } else if (calibrationData.length) {
+    const last = calibrationData[calibrationData.length - 1];
+    el.textContent = last ? `${last.percent}%` : '—';
+  } else {
+    el.textContent = '—';
+  }
+}
+
+function focusMeasurementInput(clearValue = false) {
+  const input = document.getElementById('db-input');
+  if (!input) return;
+  if (clearValue) input.value = '';
+  input.focus();
+  input.select();
+}
+
 // Kalibrációs oldal fő render
 function renderCalibrationPage() {
   const contentArea = document.getElementById('content-area');
-  const t = getText;  // ugyanazt használjuk, mint mindenhol máshol
+  const t = getText;
 
   contentArea.innerHTML = `
     <div class="page calibration-page">
@@ -1451,456 +1587,242 @@ function renderCalibrationPage() {
         <p>${t('calib_instructions')}</p>
       </header>
 
-
-<section class="card">
-  <header class="card-header">
-    <h3>${t('calibration_profile_section_title')}</h3>
-  </header>
-  <div class="card-body">
-    <p><strong>${t('calibration_profile_active_label')}:</strong>
-       <span id="calib-active-profile">${t('calibration_profile_none')}</span></p>
-
-    <div class="grid" style="grid-template-columns: 2fr auto; align-items:end; margin-bottom:1rem;">
-      <label>
-        ${t('calibration_profile_select_label')}
-        <select id="calib-profile-select"></select>
-      </label>
-      <button class="btn btn-secondary" data-action="select-calibration-profile">
-        ${t('calibration_profile_select_btn')}
-      </button>
-    </div>
-
-    <div>
-      <h4>${t('calibration_profile_create_title')}</h4>
-      <div class="grid" style="grid-template-columns: repeat(auto-fit, minmax(180px,1fr));">
-        <label>${t('calibration_profile_unit_id')}
-          <input id="calib-profile-unit-id" type="text" placeholder="pl. AKG-K92-01">
-        </label>
-        <label>${t('calibration_profile_brand')}
-          <input id="calib-profile-brand" type="text" placeholder="AKG">
-        </label>
-        <label>${t('calibration_profile_model')}
-          <input id="calib-profile-model" type="text" placeholder="K92">
-        </label>
-      </div>
-      <label>${t('calibration_profile_notes')}
-        <input id="calib-profile-notes" type="text">
-      </label>
-      <div style="margin-top:0.75rem;">
-        <button class="btn" data-action="create-calibration-profile">
-          ${t('calibration_profile_create_btn')}
-        </button>
-      </div>
-    </div>
-  </div>
-</section>
-
-      <!-- 1. Kártya: tényleges kalibráció (20–90% lépések) -->
-      <section class="card">
-        <header class="card-header">
-          <h3>${t('calib_step_title')}</h3>
-          <p>${t('calib_volume_level')}</p>
-        </header>
-        <div class="card-body">
-          <p class="helper-text">
-            ${t('calibration_subtitle')}
-          </p>
-
-          <!-- KALIBRÁCIÓ INDÍTÁSA gomb -->
-          <div class="calib-controls"
-               style="margin-bottom:1rem; display:flex; flex-wrap:wrap; gap:0.5rem;">
-            <button class="btn" data-action="start-calibration">
-              ${t('calib_start_btn')}
-            </button>
-          </div>
-
-          <!-- Ide rajzoljuk az aktuális lépést + táblázatot/grafikont -->
-          <div id="calib-workspace" class="calib-workspace">
-            <!-- renderCalibWorkspace() tölti ki -->
-          </div>
-        </div>
-      </section>
-
-      <!-- 2. Kártya: dBFS teszt hangerő + tesztlejátszás -->
-      <section class="card">
-        <header class="card-header">
-          <h3>${t('calibration_test_section_title')}</h3>
-          <p>${t('calibration_subtitle')}</p>
-        </header>
-        <div class="card-body">
-          <div class="form-row">
-            <label for="test-volume">${t('calibration_target_volume_label')}</label>
-            <div class="slider-row">
-              <input
-                type="range"
-                id="test-volume"
-                min="40"
-                max="85"
-                value="55">
-
-              <input
-                type="number"
-                id="test-volume-number"
-                min="40"
-                max="85"
-                value="55"
-                style="width:5rem; margin-left:0.5rem;">
-
-              <span class="unit">dB</span>
+      <section class="ui-section calibration-section">
+        <div class="section-title">I. Valós idejű státusz és adatok</div>
+        <div class="section-body">
+          <div class="section-grid-status">
+            <div class="status-identity-box compact-identity-box compact-identity-box--three">
+              <div class="identity-row"><span>FW:</span><strong id="calib-fw-version">${CALIB_UI_FW_FALLBACK}</strong></div>
+              <div class="identity-row"><span>SN:</span><strong id="calib-sn">—</strong></div>
+              <div class="identity-row"><span>MAC:</span><strong id="calib-mac-address">—</strong></div>
             </div>
 
-            <p class="helper-text" style="margin-top:0.5rem;">
-              ${t('calibration_slider_hint')}
-            </p>
-          </div>
+            <div class="status-realtime-box">
+              <span>Fejhallgató</span>
+              <strong id="calib-hp-state" class="status-realtime-value">—</strong>
+            </div>
 
-          <div class="button-row"
-               style="display:flex; flex-wrap:wrap; gap:0.5rem; margin-top:0.5rem;">
-            <button class="btn" data-action="test-white-noise">
-              ${t('calibration_test_white_noise_btn')}
-            </button>
-            <button class="btn" data-action="test-music">
-              ${t('calibration_test_music_btn')}
-            </button>
-            <button class="btn secondary" data-action="test-stop">
-              ${t('calibration_test_stop_btn')}
-            </button>
+            <div class="status-realtime-box">
+              <span>Eszköz akkumulátor</span>
+              <strong id="calib-device-batt" class="status-realtime-value">—</strong>
+            </div>
+
+            <div class="status-realtime-box">
+              <span>Fejhallgató kalibráció</span>
+              <strong id="calib-calib-state" class="status-realtime-value">—</strong>
+            </div>
           </div>
         </div>
       </section>
 
-      <div id="calib_success_notification"
-           class="toast hidden">
+      <section class="ui-section calibration-section">
+        <div class="section-title">II. Fejhallgató kiválasztás</div>
+        <div class="section-body">
+          <div class="profile-active-row">
+            <span>Aktív profil</span>
+            <strong id="calib-active-profile">${t('calibration_profile_none')}</strong>
+          </div>
+
+          <div class="profile-select-row v2">
+            <label class="profile-select-wrap">
+              <span>Mentett profilok</span>
+              <select id="calib-profile-select"></select>
+            </label>
+            <button class="btn btn-secondary" data-action="select-calibration-profile">Kiválasztás</button>
+            <button class="btn" type="button" onclick="toggleNewProfileForm(true)">Új profil</button>
+          </div>
+
+          <div id="new-profile-box" class="new-profile-box hidden">
+            <div class="profile-create-grid single-row">
+              <label>Egyedi azonosító
+                <input id="calib-profile-unit-id" type="text" placeholder="pl. AKG-K92-01">
+              </label>
+              <label>Márka
+                <input id="calib-profile-brand" type="text" placeholder="AKG">
+              </label>
+              <label>Megjegyzés
+                <input id="calib-profile-notes" type="text">
+              </label>
+            </div>
+            <div class="profile-create-actions">
+              <button class="btn" data-action="create-calibration-profile">Profil mentés</button>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <section class="ui-section calibration-section">
+        <div class="section-title">III. Mérés</div>
+        <div class="section-body">
+          <div class="measure-profile-row">
+            <span>Kiválasztott profil</span>
+            <strong id="measure-active-profile">${t('calibration_profile_none')}</strong>
+          </div>
+
+          <div class="measure-start-row">
+            <button class="btn" id="start-calibration-btn" data-action="start-calibration">${t('calib_start_btn')}</button>
+          </div>
+
+          <div class="measure-compact-row">
+            <div class="measure-inline-box current-percent">
+              <span>Aktuális hangerő</span>
+              <strong id="measure-current-percent">—</strong>
+            </div>
+
+            <div class="measure-inline-field narrow">
+              <label for="db-input">Mért érték (dBA)</label>
+              <input type="number" id="db-input" name="db-input" placeholder="pl. 75" inputmode="numeric">
+            </div>
+
+            <div class="measure-inline-action">
+              <button class="btn" data-action="record-calib-step">${t('calib_record_btn')}</button>
+            </div>
+
+            <div class="measure-kpi-container">
+              ${getCalibrationStatsHtml()}
+            </div>
+          </div>
+
+          <div id="calib-workspace" class="calib-workspace"></div>
+        </div>
+      </section>
+
+      <section class="ui-section calibration-section">
+        <div class="section-title">IV. Hangerő ellenőrzés</div>
+        <div class="section-body">
+          <div class="calibration-test-bar">
+            <div class="form-row calib-slider-wrap">
+              <label for="test-volume">${t('calibration_target_volume_label')}</label>
+              <div class="slider-row">
+                <input type="range" id="test-volume" min="40" max="85" value="55">
+                <input type="number" id="test-volume-number" min="40" max="85" value="55" class="calib-number-input">
+                <span class="unit">dB</span>
+              </div>
+              <p class="helper-text">${t('calibration_slider_hint')}</p>
+            </div>
+
+            <div class="button-row calib-test-buttons">
+              <button class="btn" data-action="test-white-noise">Teszt hang</button>
+              <button class="btn" data-action="test-music">${t('calibration_test_music_btn')}</button>
+              <button class="btn btn-secondary" data-action="test-stop">${t('calibration_test_stop_btn')}</button>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <div id="calib_success_notification" class="toast hidden">
         <span>${t('calib_success_notification')}</span>
       </div>
     </div>
   `;
 
-  // kalibrációs lépések kirajzolása (ha van már betöltött görbe, azt mutatja)
-  // FONTOS: ez csak UI-rajzolás, nem küld hangerőparancsot az eszköznek.
   renderCalibWorkspace();
-
-  // teszt csúszka és számmező összekötése
   setupCalibrationTestControls();
-
-  // mentett kalibrációs görbe betöltése az eszközről
   loadCalibrationFromDevice();
+  refreshCalibrationProfileUi();
+  refreshMeasurementProfileLabel();
+  refreshCalibrationSectionI();
+  updateCalibrationStartButtonState();
+  updateMeasureCurrentPercentLabel();
+  setTimeout(() => focusMeasurementInput(false), 50);
+  setHeaderConnectionStatus('checking');
 }
-
-
 
 // Kalibráció indítása – fehérzaj elindítása + első lépés kirajzolása
 function startCalibration() {
   currentCalibStepIndex = 0;
   calibrationData = [];
-
+  calibrationStarted = true;
   const firstPercent = CALIB_STEPS[0];
   setOutputVolume(firstPercent);
-
-  fetch('/api/play?path=/pinknoise/band_limited_pink_noise_125_8000Hz_5min_matched.wav')
-    .catch(e => console.warn('GET /api/play (white noise, calib) failed', e));
-
+  fetch('/api/play?path=/pinknoise/band_limited_pink_noise_125_8000Hz_5min_matched.wav').catch(e => console.warn('GET /api/play (white noise, calib) failed', e));
   renderCalibWorkspace();
+  focusMeasurementInput(true);
 }
 
 // Egy lépés rögzítése (aktuális % + mért dB)
 function recordCalibStep() {
   const measuredDbInput = document.getElementById('db-input');
   const measuredDb = parseFloat(measuredDbInput.value);
-  if (isNaN(measuredDb)) {
-    alert("Kérlek, adj meg egy érvényes számot!");
-    return;
-  }
-
+  if (isNaN(measuredDb)) { alert('Kérlek, adj meg egy érvényes számot!'); focusMeasurementInput(false); return; }
   const percent = CALIB_STEPS[currentCalibStepIndex];
-
-  // Ha már van mérés ehhez a %-hoz, frissítjük, különben hozzáadjuk
   const existingIdx = calibrationData.findIndex(d => d.percent === percent);
-  if (existingIdx >= 0) {
-    calibrationData[existingIdx].db = measuredDb;
-  } else {
-    calibrationData.push({ percent, db: measuredDb });
-  }
-
-  if (currentCalibStepIndex < CALIB_STEPS.length - 1) {
-    // Következő pontra lépünk, hangerőt is beállítjuk
-    currentCalibStepIndex++;
-    const nextPercent = CALIB_STEPS[currentCalibStepIndex];
-    setOutputVolume(nextPercent);
-  } else {
-    // Utolsó pont után: kalibrációs fehérzaj leállítása
-    // és "befejezett" állapotba lépünk, hogy megjelenjen a Mentés gomb
-    fetch('/api/stop').catch(e => console.warn('GET /api/stop (calib end) failed', e));
-    currentCalibStepIndex = CALIB_STEPS.length;
-  }
-
+  if (existingIdx >= 0) calibrationData[existingIdx].db = measuredDb; else calibrationData.push({ percent, db: measuredDb });
+  if (currentCalibStepIndex < CALIB_STEPS.length - 1) { currentCalibStepIndex++; const nextPercent = CALIB_STEPS[currentCalibStepIndex]; setOutputVolume(nextPercent); }
+  else { fetch('/api/stop').catch(e => console.warn('GET /api/stop (calib end) failed', e)); currentCalibStepIndex = CALIB_STEPS.length; }
   renderCalibWorkspace();
+  focusMeasurementInput(true);
 }
-
 
 // Kalibrációs adatok mentése a firmware felé
 async function saveCalibration() {
   try {
-    const response = await fetch('/api/calibration', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(calibrationData)
-    });
-
-    if (!response.ok) {
-      throw new Error('HTTP ' + response.status);
-    }
-
+    const response = await fetch('/api/calibration', { method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify(calibrationData) });
+    if (!response.ok) throw new Error('HTTP ' + response.status);
     showNotification('calib_success_notification');
-
-    // Friss oldal + mentett görbe visszatöltése
-    renderCalibrationPage();
-    // (renderCalibrationPage hívja a loadCalibrationFromDevice()-et is)
-  } catch (e) {
-    console.error('Hiba a kalibráció mentésekor:', e);
-    alert('Hiba a kalibráció mentésekor.');
-  }
+    const saveBtn = document.getElementById('save-calibration-btn');
+    if (saveBtn) { saveBtn.disabled = true; saveBtn.classList.add('is-saved'); saveBtn.textContent = 'Elmentve ✓'; }
+    calibrationStarted = false;
+    await loadCalibrationFromDevice();
+    await refreshCalibrationSectionI();
+    await refreshMeasurementProfileLabel();
+  } catch (e) { console.error('Hiba a kalibráció mentésekor:', e); alert('Hiba a kalibráció mentésekor.'); }
 }
 
 // Elmentett kalibrációs görbe betöltése az eszközről
 async function loadCalibrationFromDevice() {
   try {
     const res = await fetch('/api/calibration');
-    if (!res.ok) {
-      console.warn('GET /api/calibration failed', res.status);
-      return;
-    }
-
+    if (!res.ok) { console.warn('GET /api/calibration failed', res.status); return; }
     const data = await res.json();
-
-    // Ha nincs mentett kalibráció, nincs teendő
-    if (!Array.isArray(data) || data.length === 0) {
-      console.log('[CALIB] Nincs mentett kalibráció a készüléken.');
-      return;
-    }
-
-    // Biztonság kedvéért átmapeljük és rendezzük
-    calibrationData = data
-      .map(p => ({
-        percent: Number(p.percent),
-        db: Number(p.db)
-      }))
-      .filter(p => !isNaN(p.percent) && !isNaN(p.db))
-      .sort((a, b) => a.percent - b.percent);
-
-    // Jelezzük, hogy kész kalibráció áll rendelkezésre
-    if (typeof CALIB_STEPS !== 'undefined') {
-      currentCalibStepIndex = CALIB_STEPS.length;
-    }
-
-    console.log('[CALIB] Betöltött kalibráció:', calibrationData);
+    if (!Array.isArray(data) || data.length === 0) { calibrationData = []; currentCalibStepIndex = 0; calibrationStarted = false; renderCalibWorkspace(); return; }
+    calibrationData = data.map(p => ({ percent:Number(p.percent), db:Number(p.db) })).filter(p => !isNaN(p.percent) && !isNaN(p.db)).sort((a,b)=>a.percent-b.percent);
+    currentCalibStepIndex = CALIB_STEPS.length;
+    calibrationStarted = false;
     renderCalibWorkspace();
-  } catch (err) {
-    console.warn('Error loading calibration from device:', err);
-  }
+  } catch (err) { console.warn('Error loading calibration from device:', err); }
 }
-
 
 // Kalibrációs munkaterület (aktuális lépés + táblázat + grafikon)
 function renderCalibWorkspace() {
   const workspace = document.getElementById('calib-workspace');
   if (!workspace) return;
-
-  let tableRows = calibrationData
-    .map(data => `<tr><td>${data.percent}%</td><td>${data.db} dB</td></tr>`)
-    .join('');
-
-  let resultTableHTML = `
-    <table role="grid">
-      <thead>
-        <tr>
-          <th>${getText('calib_table_header_percent')}</th>
-          <th>${getText('calib_table_header_db')}</th>
-        </tr>
-      </thead>
-      <tbody>${tableRows}</tbody>
-    </table>`;
-
-  if (currentCalibStepIndex < CALIB_STEPS.length) {
-    const currentPercent = CALIB_STEPS[currentCalibStepIndex];
-
-    // FONTOS DEMO FIX:
-    // A kalibrációs oldal megnyitásakor NEM küldünk automatikusan hangerőparancsot.
-    // A hangerő csak a "Kalibráció indítása" gombra, illetve a "Rögzít" lépésváltáskor változhat.
-
-    workspace.innerHTML = `
-      <div class="grid">
-        <article>
-          <header>
-            <strong>${getText('calib_step_title')} ${currentCalibStepIndex + 1}/${CALIB_STEPS.length}</strong>
-          </header>
-          <h3>${getText('calib_volume_level')}: ${currentPercent}%</h3>
-          <label for="db-input">${getText('calib_measured_db')}</label>
-          <input type="number" id="db-input" name="db-input" placeholder="pl. 75" required>
-          <button class="btn" data-action="record-calib-step">${getText('calib_record_btn')}</button>
-        </article>
-        <article>
-          ${resultTableHTML}
-        </article>
-      </div>`;
-
-    const input = document.getElementById('db-input');
-    if (input) input.focus();
-  } else {
-    // Befejezett kalibráció: eredmény táblázat + grafikon + mentés / újraindítás gombok
-    let resultRows = calibrationData
-      .map(p => `
-        <tr>
-          <td>${p.percent} %</td>
-          <td>${p.db.toFixed ? p.db.toFixed(1) : p.db} dB</td>
-        </tr>
-      `)
-      .join('');
-
-    const resultTableHTML = `
-      <table class="calib-results">
-        <thead>
-          <tr>
-            <th>${getText('calib_table_header_percent')}</th>
-            <th>${getText('calib_table_header_db')}</th>
-          </tr>
-        </thead>
-        <tbody>
-          ${resultRows}
-        </tbody>
-      </table>
-    `;
-
-    workspace.innerHTML = `
-      <article class="calib-finished">
-        <header>
-          <h3>${getText('calib_complete_title')}</h3>
-          <p>${getText('calib_complete_text')}</p>
-        </header>
-
-        ${resultTableHTML}
-
-        <canvas id="calib-graph"
-                width="400"
-                height="260"
-                style="max-width:100%; margin-top:1rem;"></canvas>
-
-        <div class="calib-actions" style="margin-top:1rem; display:flex; gap:0.5rem; flex-wrap:wrap;">
-          <button class="btn primary" data-action="save-calibration">
-            ${getText('calib_finish_btn')}
-          </button>
-          <button class="btn secondary" data-action="start-calibration">
-            ${getText('calib_start_btn')}
-          </button>
-        </div>
-      </article>
-    `;
-
-    drawCalibrationGraph(calibrationData);
-  }
+  updateCalibrationStartButtonState();
+  updateMeasureCurrentPercentLabel();
+  const tableRows = calibrationData.map(data => `<tr><td>${data.percent}%</td><td>${Number(data.db).toFixed(1)} dB</td></tr>`).join('');
+  workspace.innerHTML = `
+    <div class="measure-results-grid">
+      <div class="measure-results-card">
+        <div class="measure-results-header"><h4>Beállított / mért hangerő</h4><span id="profile-active-line"></span></div>
+        <div class="measure-table-wrap"><table role="grid" class="calib-results"><thead><tr><th>${getText('calib_table_header_percent')}</th><th>${getText('calib_table_header_db')}</th></tr></thead><tbody>${tableRows}</tbody></table></div>
+      </div>
+      <div class="measure-results-card">
+        <div class="measure-results-header"><h4>Kalibrációs görbe</h4><span>Élő előnézet</span></div>
+        <canvas id="calib-graph" width="560" height="320" class="calib-graph-canvas"></canvas>
+      </div>
+    </div>
+    <div class="measure-save-row"><button class="btn" id="save-calibration-btn" data-action="save-calibration" ${currentCalibStepIndex < CALIB_STEPS.length ? 'disabled' : ''}>${getText('calib_finish_btn')}</button></div>`;
+  if (calibrationData.length > 0) drawCalibrationGraph(calibrationData);
+  refreshMeasurementProfileLabel();
 }
-
-
 
 // Egyszerű %-dB grafikon kirajzolása canvasra
 function drawCalibrationGraph(data) {
   const canvas = document.getElementById('calib-graph');
   if (!canvas || !canvas.getContext) return;
-  const ctx = canvas.getContext('2d');
-  const w = canvas.width;
-  const h = canvas.height;
-
-  ctx.clearRect(0, 0, w, h);
-
-  if (!data || data.length === 0) return;
-
-  const paddingLeft = 40;
-  const paddingRight = 10;
-  const paddingTop = 10;
-  const paddingBottom = 30;
-
-  const xs = data.map(d => d.percent);
-  const ys = data.map(d => d.db);
-
-  const minX = 0;
-  const maxX = 100;
-
-  let minY = Math.min.apply(null, ys);
-  let maxY = Math.max.apply(null, ys);
-  const marginY = 2;
-  minY = Math.floor(minY - marginY);
-  maxY = Math.ceil(maxY + marginY);
-
-  const plotW = w - paddingLeft - paddingRight;
-  const plotH = h - paddingTop - paddingBottom;
-
-  function xToPx(x) {
-    return paddingLeft + ((x - minX) / (maxX - minX)) * plotW;
-  }
-
-  function yToPx(y) {
-    return paddingTop + plotH - ((y - minY) / (maxY - minY)) * plotH;
-  }
-
-  // tengelyek
-  ctx.strokeStyle = '#888';
-  ctx.lineWidth = 1;
-  ctx.beginPath();
-  ctx.moveTo(paddingLeft, paddingTop);
-  ctx.lineTo(paddingLeft, paddingTop + plotH);
-  ctx.lineTo(paddingLeft + plotW, paddingTop + plotH);
-  ctx.stroke();
-
-  ctx.fillStyle = '#444';
-  ctx.font = '12px sans-serif';
-  ctx.textAlign = 'left';
-
-  // Y skála (dB)
-  const ySteps = Math.max(3, Math.min(8, Math.round((maxY - minY) / 5)));
-  const yStepVal = (maxY - minY) / ySteps;
-  for (let i = 0; i <= ySteps; i++) {
-    const yVal = minY + i * yStepVal;
-    const yPx = yToPx(yVal);
-    ctx.fillText(yVal.toFixed(0), 2, yPx + 4);
-    ctx.strokeStyle = '#eee';
-    ctx.beginPath();
-    ctx.moveTo(paddingLeft, yPx);
-    ctx.lineTo(paddingLeft + plotW, yPx);
-    ctx.stroke();
-  }
-
-  // X skála (%)
-  const xTicks = [20,30,40,50,60,70,80,90,100];
-  ctx.textAlign = 'center';
-  for (const t of xTicks) {
-    const xPx = xToPx(t);
-    ctx.fillStyle = '#444';
-    ctx.fillText(String(t), xPx, paddingTop + plotH + 14);
-  }
-  ctx.textAlign = 'left';
-
-  // Görbe
-  const sorted = data.slice().sort((a, b) => a.percent - b.percent);
-  ctx.strokeStyle = '#007acc';
-  ctx.lineWidth = 2;
-  ctx.beginPath();
-  sorted.forEach((d, idx) => {
-    const x = xToPx(d.percent);
-    const y = yToPx(d.db);
-    if (idx === 0) ctx.moveTo(x, y);
-    else ctx.lineTo(x, y);
-  });
-  ctx.stroke();
-
-  // Pontok
-  ctx.fillStyle = '#007acc';
-  sorted.forEach(d => {
-    const x = xToPx(d.percent);
-    const y = yToPx(d.db);
-    ctx.beginPath();
-    ctx.arc(x, y, 3, 0, Math.PI * 2);
-    ctx.fill();
-  });
+  const ctx = canvas.getContext('2d'); const w=canvas.width, h=canvas.height; ctx.clearRect(0,0,w,h); if(!data||!data.length) return;
+  const paddingLeft=52,paddingRight=14,paddingTop=18,paddingBottom=42; const ys=data.map(d=>d.db), minX=0,maxX=100;
+  let minY=Math.min.apply(null,ys), maxY=Math.max.apply(null,ys); const marginY=2; minY=Math.floor(minY-marginY); maxY=Math.ceil(maxY+marginY);
+  const plotW=w-paddingLeft-paddingRight, plotH=h-paddingTop-paddingBottom; const xToPx=x=>paddingLeft+((x-minX)/(maxX-minX))*plotW; const yToPx=y=>paddingTop+plotH-((y-minY)/(maxY-minY))*plotH;
+  ctx.strokeStyle='#cfd6df'; ctx.lineWidth=1; ctx.beginPath(); ctx.moveTo(paddingLeft,paddingTop); ctx.lineTo(paddingLeft,paddingTop+plotH); ctx.lineTo(paddingLeft+plotW,paddingTop+plotH); ctx.stroke();
+  ctx.fillStyle='#5b6475'; ctx.font='12px sans-serif'; ctx.textAlign='right';
+  const ySteps=Math.max(4,Math.min(8,Math.round((maxY-minY)/5))), yStepVal=(maxY-minY)/ySteps;
+  for(let i=0;i<=ySteps;i++){ const yVal=minY+i*yStepVal, yPx=yToPx(yVal); ctx.fillText(yVal.toFixed(0),paddingLeft-8,yPx+4); ctx.strokeStyle='#edf0f4'; ctx.beginPath(); ctx.moveTo(paddingLeft,yPx); ctx.lineTo(paddingLeft+plotW,yPx); ctx.stroke(); }
+  const xTicks=[5,10,15,20,30,40,50,60,70,80,90,100]; ctx.textAlign='center';
+  for (const t of xTicks) { const xPx=xToPx(t); ctx.fillStyle='#5b6475'; ctx.fillText(String(t),xPx,paddingTop+plotH+18); ctx.strokeStyle='#f5f6f8'; ctx.beginPath(); ctx.moveTo(xPx,paddingTop); ctx.lineTo(xPx,paddingTop+plotH); ctx.stroke(); }
+  const sorted=data.slice().sort((a,b)=>a.percent-b.percent); ctx.strokeStyle='#c92a2a'; ctx.lineWidth=2; ctx.beginPath(); sorted.forEach((d,idx)=>{ const x=xToPx(d.percent), y=yToPx(d.db); if(idx===0) ctx.moveTo(x,y); else ctx.lineTo(x,y); }); ctx.stroke();
+  ctx.fillStyle='#c92a2a'; sorted.forEach(d=>{ const x=xToPx(d.percent), y=yToPx(d.db); ctx.beginPath(); ctx.arc(x,y,3,0,Math.PI*2); ctx.fill(); });
+  ctx.save(); ctx.fillStyle='#5b6475'; ctx.font='12px sans-serif'; ctx.textAlign='center'; ctx.fillText('Hangerő (%)', paddingLeft+plotW/2, h-8); ctx.translate(14,paddingTop+plotH/2); ctx.rotate(-Math.PI/2); ctx.fillText('Mért hangszint (dB)',0,0); ctx.restore();
 }
 
 // --- CLIENT DATASHEET & SUB-COMPONENTS ---
@@ -2269,14 +2191,23 @@ function deleteClient(clientId) {
   renderPage('clients');
 }
 
-function updateClock() {
-  const clockElement = document.getElementById('header-clock');
-  if (clockElement) {
-    const now = new Date();
-    const hours = String(now.getHours()).padStart(2, '0');
-    const minutes = String(now.getMinutes()).padStart(2, '0');
-    const seconds = String(now.getSeconds()).padStart(2, '0');
-    clockElement.textContent = `${hours}:${minutes}:${seconds}`;
+async function updateClock() {
+  try {
+    const r = await fetch('/api/status', { cache: 'no-store' });
+    if (!r.ok) throw new Error('HTTP ' + r.status);
+    const s = await r.json();
+
+    lastDeviceContactTs = Date.now();
+    setHeaderConnectionStatus('online', s.ap_ssid || '');
+
+    if (currentPage === 'calibration') {
+      refreshCalibrationSectionI();
+    }
+  } catch (e) {
+    setHeaderConnectionStatus('offline');
+    if (currentPage === 'calibration') {
+      clearCalibrationSectionI();
+    }
   }
 }
 
