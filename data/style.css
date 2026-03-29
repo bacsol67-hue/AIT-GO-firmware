@@ -416,3 +416,75 @@ aside a svg { flex-shrink: 0; }
     grid-template-columns: minmax(250px, 0.9fr) repeat(3, minmax(180px, 1fr));
   }
 }
+/* II. szekció – csak a gombsor igazítása */
+.profile-select-row.v2 {
+  display: grid;
+  grid-template-columns: minmax(320px, 1fr) auto auto;
+  gap: 12px;
+  align-items: end;
+}
+
+.profile-select-row.v2 .profile-select-wrap {
+  margin: 0;
+}
+
+.profile-select-row.v2 .profile-select-wrap select {
+  margin: 0;
+  min-height: 48px;
+}
+
+.profile-select-row.v2 .btn,
+.profile-select-row.v2 .btn-secondary {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  height: 48px;
+  min-width: 140px;
+  margin: 0;
+  padding: 0 18px;
+  line-height: 1;
+  text-align: center;
+}
+
+@media (max-width: 840px) {
+  .profile-select-row.v2 {
+    grid-template-columns: 1fr;
+  }
+
+  .profile-select-row.v2 .btn,
+  .profile-select-row.v2 .btn-secondary {
+    width: 100%;
+  }
+}
+/* II. szekció – Aktív profil doboz biztonságos formázása */
+.profile-active-row {
+  background: #eaf5ec;
+  border: 1px solid #cfe3d3;
+  border-radius: 14px;
+  padding: 14px 16px;
+  margin-bottom: 14px;
+}
+
+.profile-active-row span {
+  display: block;
+  font-size: 0.9rem;
+  color: #5f6c80;
+  margin-bottom: 6px;
+}
+
+.profile-active-row strong {
+  display: block;
+  font-size: 1.05rem;
+  font-weight: 600;
+  color: #1f7a31;
+}
+
+/* ha nincs aktív profil */
+.profile-active-row.is-empty {
+  background: #fff3f3;
+  border-color: #efcaca;
+}
+
+.profile-active-row.is-empty strong {
+  color: #c92a2a;
+}
