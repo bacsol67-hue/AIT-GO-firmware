@@ -486,11 +486,10 @@ let mockLogData = `2025-08-22 08:00:15;DEVICE_BOOT;;
 const BASIC_VOLUME_SCHEDULE = [65,65,65,65,70,70,70,70,75,75,80,80,80,80,85,85,85,85,85,85];
 let isFormDirty = false;
 // Kalibrációs pontok.
-// 2026-01-19: A codec headroom helyreállítása után a hasznos tartomány lejjebb is
-// kinyílt, ezért 5/10/15% pontokat is felveszünk, hogy a 46 dBA körüli alsó cél
-// stabilan illeszthető legyen. A 100% pont szükséges, hogy a 85 dBA felső határhoz
-// (ha kell) legyen referenciapont.
-const CALIB_STEPS = [5,10,15,20,30,40,50,60,70,80,90,100];
+// 2026-03-30: A gyakorlati mérések alapján kb. 30% alatt többnyire csak a háttérzaj
+// mérhető megbízhatóan, ezért a kalibráció 10%-ról indul és 10%-os lépésekben halad
+// 100%-ig. Ez egyszerűbb, gyorsabb és a trénerek számára jobban kezelhető mérési sor.
+const CALIB_STEPS = [10,20,30,40,50,60,70,80,90,100];
 let currentCalibStepIndex = 0;
 let calibrationData = [];
 let currentPage = 'clients';
@@ -1387,7 +1386,7 @@ async function selectCalibrationProfile() {
   await loadCalibrationFromDevice();
   await refreshMeasurementProfileLabel();
   calibrationStarted = false;
-  updateCalibrationStartButtonState();
+  await updateCalibrationStartButtonState();
 }
 
 async function refreshCalibrationProfileUi() {
@@ -1540,9 +1539,25 @@ async function refreshMeasurementProfileLabel() {
   });
 }
 
-function updateCalibrationStartButtonState() {
+async function updateCalibrationStartButtonState() {
   const btn = document.getElementById('start-calibration-btn');
   if (!btn) return;
+
+  let hasActiveProfile = false;
+  try {
+    const activeData = await loadActiveCalibrationProfile();
+    hasActiveProfile = !!(activeData && activeData.unit_id);
+  } catch (_) {
+    hasActiveProfile = false;
+  }
+
+  if (!hasActiveProfile) {
+    btn.disabled = true;
+    btn.classList.add('is-disabled');
+    btn.textContent = getText('calib_start_btn');
+    return;
+  }
+
   if (calibrationStarted) {
     btn.disabled = true;
     btn.classList.add('is-disabled');
@@ -1552,6 +1567,19 @@ function updateCalibrationStartButtonState() {
     btn.classList.remove('is-disabled');
     btn.textContent = getText('calib_start_btn');
   }
+}
+
+function updateCalibrationProgress() {
+  const fillEl = document.getElementById('measure-progress-fill');
+  const textEl = document.getElementById('measure-progress-text');
+  if (!fillEl || !textEl) return;
+
+  const total = CALIB_STEPS.length;
+  const done = Math.min(calibrationData.length, total);
+  const percent = total > 0 ? (done / total) * 100 : 0;
+
+  fillEl.style.width = `${percent}%`;
+  textEl.textContent = `${done} / ${total}`;
 }
 
 function updateMeasureCurrentPercentLabel() {
@@ -1654,18 +1682,14 @@ function renderCalibrationPage() {
       <section class="ui-section calibration-section">
         <div class="section-title">III. Mérés</div>
         <div class="section-body">
-          <div class="measure-profile-row">
-            <span>Kiválasztott profil</span>
-            <strong id="measure-active-profile">${t('calibration_profile_none')}</strong>
-          </div>
 
           <div class="measure-start-row">
             <button class="btn" id="start-calibration-btn" data-action="start-calibration">${t('calib_start_btn')}</button>
           </div>
 
-          <div class="measure-compact-row">
+          <div class="measure-compact-row measure-compact-row--v2">
             <div class="measure-inline-box current-percent">
-              <span>Aktuális hangerő</span>
+              <span>Hangerő</span>
               <strong id="measure-current-percent">—</strong>
             </div>
 
@@ -1674,12 +1698,18 @@ function renderCalibrationPage() {
               <input type="number" id="db-input" name="db-input" placeholder="pl. 75" inputmode="numeric">
             </div>
 
-            <div class="measure-inline-action">
-              <button class="btn" data-action="record-calib-step">${t('calib_record_btn')}</button>
+            <div class="measure-inline-action measure-inline-action--compact">
+              <button class="btn btn-secondary" id="record-calib-btn" data-action="record-calib-step">${t('calib_record_btn')}</button>
             </div>
+          </div>
 
-            <div class="measure-kpi-container">
-              ${getCalibrationStatsHtml()}
+          <div class="measure-progress-wrap">
+            <div class="measure-progress-meta">
+              <span>Haladás</span>
+              <strong id="measure-progress-text">0 / ${CALIB_STEPS.length}</strong>
+            </div>
+            <div class="measure-progress-bar">
+              <div id="measure-progress-fill" class="measure-progress-fill" style="width:0%"></div>
             </div>
           </div>
 
@@ -1724,6 +1754,7 @@ function renderCalibrationPage() {
   refreshCalibrationSectionI();
   updateCalibrationStartButtonState();
   updateMeasureCurrentPercentLabel();
+  updateCalibrationProgress();
   setTimeout(() => focusMeasurementInput(false), 50);
   setHeaderConnectionStatus('checking');
 }
@@ -1756,31 +1787,90 @@ function recordCalibStep() {
 
 // Kalibrációs adatok mentése a firmware felé
 async function saveCalibration() {
+  const backupData = Array.isArray(calibrationData)
+    ? calibrationData.map(p => ({
+        percent: Number(p.percent),
+        db: Number(p.db)
+      }))
+    : [];
+
   try {
-    const response = await fetch('/api/calibration', { method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify(calibrationData) });
+    const response = await fetch('/api/calibration', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(calibrationData)
+    });
+
     if (!response.ok) throw new Error('HTTP ' + response.status);
+
     showNotification('calib_success_notification');
-    const saveBtn = document.getElementById('save-calibration-btn');
-    if (saveBtn) { saveBtn.disabled = true; saveBtn.classList.add('is-saved'); saveBtn.textContent = 'Elmentve ✓'; }
+
     calibrationStarted = false;
-    await loadCalibrationFromDevice();
+
+    const saveBtn = document.getElementById('save-calibration-btn');
+    if (saveBtn) {
+      saveBtn.disabled = true;
+      saveBtn.classList.add('is-saved');
+      saveBtn.textContent = 'Elmentve ✓';
+    }
+
+    // Megpróbáljuk visszatölteni az aktív fejhallgatóhoz tartozó mentett görbét.
+    await loadCalibrationFromDevice(true);
+
+    // Ha az eszköz még üreset adott vissza, akkor a helyi mérés maradjon képen.
+    if (!Array.isArray(calibrationData) || calibrationData.length === 0) {
+      calibrationData = backupData;
+      currentCalibStepIndex = CALIB_STEPS.length;
+      calibrationStarted = false;
+      renderCalibWorkspace();
+    }
+
     await refreshCalibrationSectionI();
     await refreshMeasurementProfileLabel();
-  } catch (e) { console.error('Hiba a kalibráció mentésekor:', e); alert('Hiba a kalibráció mentésekor.'); }
+    await updateCalibrationStartButtonState();
+
+  } catch (e) {
+    console.error('Hiba a kalibráció mentésekor:', e);
+    alert('Hiba a kalibráció mentésekor.');
+  }
 }
 
 // Elmentett kalibrációs görbe betöltése az eszközről
-async function loadCalibrationFromDevice() {
+async function loadCalibrationFromDevice(preserveOnEmpty = false) {
   try {
-    const res = await fetch('/api/calibration');
-    if (!res.ok) { console.warn('GET /api/calibration failed', res.status); return; }
+    const res = await fetch('/api/calibration', { cache: 'no-store' });
+    if (!res.ok) {
+      console.warn('GET /api/calibration failed', res.status);
+      return;
+    }
+
     const data = await res.json();
-    if (!Array.isArray(data) || data.length === 0) { calibrationData = []; currentCalibStepIndex = 0; calibrationStarted = false; renderCalibWorkspace(); return; }
-    calibrationData = data.map(p => ({ percent:Number(p.percent), db:Number(p.db) })).filter(p => !isNaN(p.percent) && !isNaN(p.db)).sort((a,b)=>a.percent-b.percent);
+
+    if (!Array.isArray(data) || data.length === 0) {
+      if (!preserveOnEmpty) {
+        calibrationData = [];
+        currentCalibStepIndex = 0;
+        calibrationStarted = false;
+        renderCalibWorkspace();
+      }
+      return;
+    }
+
+    calibrationData = data
+      .map(p => ({
+        percent: Number(p.percent),
+        db: Number(p.db)
+      }))
+      .filter(p => !isNaN(p.percent) && !isNaN(p.db))
+      .sort((a, b) => a.percent - b.percent);
+
     currentCalibStepIndex = CALIB_STEPS.length;
     calibrationStarted = false;
     renderCalibWorkspace();
-  } catch (err) { console.warn('Error loading calibration from device:', err); }
+
+  } catch (err) {
+    console.warn('Error loading calibration from device:', err);
+  }
 }
 
 // Kalibrációs munkaterület (aktuális lépés + táblázat + grafikon)
@@ -1789,6 +1879,8 @@ function renderCalibWorkspace() {
   if (!workspace) return;
   updateCalibrationStartButtonState();
   updateMeasureCurrentPercentLabel();
+  updateCalibrationProgress();
+
   const tableRows = calibrationData.map(data => `<tr><td>${data.percent}%</td><td>${Number(data.db).toFixed(1)} dB</td></tr>`).join('');
   workspace.innerHTML = `
     <div class="measure-results-grid">
@@ -1802,6 +1894,7 @@ function renderCalibWorkspace() {
       </div>
     </div>
     <div class="measure-save-row"><button class="btn" id="save-calibration-btn" data-action="save-calibration" ${currentCalibStepIndex < CALIB_STEPS.length ? 'disabled' : ''}>${getText('calib_finish_btn')}</button></div>`;
+
   if (calibrationData.length > 0) drawCalibrationGraph(calibrationData);
   refreshMeasurementProfileLabel();
 }

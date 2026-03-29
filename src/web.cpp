@@ -438,11 +438,28 @@ static void handleStatus(AsyncWebServerRequest* req) {
   doc["dev_batt"] = M5.Power.getBatteryLevel();
   doc["dev_charging"] = M5.Power.isCharging();
 
-  // Use the cached calibration presence flags instead of touching LittleFS on
-  // every status request. Repeated flash access can disturb audio timing.
-  doc["calib_wired"] = g_calib_wired_exists;
+    // Fejhallgató-kalibráció állapotát az AKTÍV profil alapján adjuk vissza.
+  // Így a UI helyesen mutatja, hogy a kiválasztott fejhallgatóhoz van-e görbe.
+  bool calibReadyForActiveProfile = false;
+
+  CalibrationProfile activeProfile;
+  if (state_calibration_get_active_profile(activeProfile)) {
+    calibReadyForActiveProfile =
+        activeProfile.valid && (activeProfile.point_count > 0);
+
+    Serial.printf("[CALIB] STATUS active profile %s -> %d point(s), valid=%s\n",
+                  activeProfile.unit_id.c_str(),
+                  activeProfile.point_count,
+                  activeProfile.valid ? "YES" : "NO");
+  } else {
+    Serial.println("[CALIB] STATUS active profile -> NONE");
+  }
+
+  // A wired/bt mezőket is ehhez igazítjuk, hogy a frontend ne globális,
+  // hanem aktív fejhallgató-specifikus állapotot lásson.
+  doc["calib_wired"] = calibReadyForActiveProfile;
   doc["calib_bt"] = false;
-  doc["calib_ready"] = g_calib_wired_exists;
+  doc["calib_ready"] = calibReadyForActiveProfile;
 
   WifiStatus wifiSt = wifi_get_status();
   doc["ap_ssid"] = String("AIT-GO-") + ensureSN().substring(3);
@@ -602,15 +619,45 @@ static void handleCalibGet(AsyncWebServerRequest* req) {
     return;
   }
 
+  // 1) Elsőként az aktív fejhallgató-profilhoz tartozó görbét adjuk vissza
+  CalibrationProfile activeProfile;
+  if (state_calibration_get_active_profile(activeProfile)) {
+    DynamicJsonDocument doc(4096);
+    JsonArray arr = doc.to<JsonArray>();
+
+    for (int i = 0; i < activeProfile.point_count; ++i) {
+      JsonObject p = arr.createNestedObject();
+      p["db"] = activeProfile.points[i].db;
+      p["percent"] = activeProfile.points[i].percent;
+    }
+
+    String out;
+    serializeJson(arr, out);
+
+    Serial.printf("[CALIB] GET active profile %s -> %d point(s)\n",
+                  activeProfile.unit_id.c_str(),
+                  activeProfile.point_count);
+
+    sendJson(req, 200, out);
+    return;
+  }
+
+  // 2) Legacy fallback: ha nincs aktív profil, marad a régi működés
   const char* calibFile = getCalibFileForCurrentOutput();
   File file = LittleFS.open(calibFile, "r");
   if (!file) {
+    Serial.printf("[CALIB] GET legacy file %s -> empty\n", calibFile);
     sendJson(req, 200, "[]");
     return;
   }
 
   String body = file.readString();
   file.close();
+
+  Serial.printf("[CALIB] GET legacy file %s -> %u byte(s)\n",
+                calibFile,
+                static_cast<unsigned>(body.length()));
+
   sendJson(req, 200, body);
 }
 
