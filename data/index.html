@@ -29,15 +29,65 @@
     <svg xmlns="http://www.w3.org/2000/svg" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 18v-6a9 9 0 0 1 18 0v6"></path><path d="M21 19a2 2 0 0 1-2 2h-1a2 2 0 0 1-2-2v-3a2 2 0 0 1 2-2h3zM3 19a2 2 0 0 0 2 2h1a2 2 0 0 0 2-2v-3a2 2 0 0 0-2-2H3z"></path></svg>
     <span></span>
   </a>
-  <a href="#" id="nav-activate">
-    <svg xmlns="http://www.w3.org/2000/svg" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="23 4 23 10 17 10"></polyline><polyline points="1 20 1 14 7 14"></polyline><path d="M3.51 9a9 9 0 0 1 14.85-3.36L23 10M1 14l4.64 4.36A9 9 0 0 0 20.49 15"></path></svg>
-    <span></span>
-  </a>
   <a href="#" id="nav-log">
     <svg xmlns="http://www.w3.org/2000/svg" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M14.5 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7.5L14.5 2z"></path><polyline points="14 2 14 8 20 8"></polyline><line x1="16" y1="13" x2="8" y2="13"></line><line x1="16" y1="17" x2="8" y2="17"></line><line x1="10" y1="9" x2="8" y2="9"></line></svg>
     <span></span>
   </a>
 </nav>
+
+      <section class="device-panel" id="device-panel">
+        <div class="device-panel-head logo-only">
+          <img src="logo_top.png" alt="AIT-GO" class="device-logo">
+        </div>
+
+        <div class="device-grid device-grid-primary">
+          <div class="device-item">
+            <span>Firmware</span>
+            <strong id="fwVersion">-</strong>
+          </div>
+          <div class="device-item">
+            <span>SN</span>
+            <strong id="deviceSn">-</strong>
+          </div>
+          <div class="device-item">
+            <span>WiFi</span>
+            <strong id="wifiMode">-</strong>
+          </div>
+          <div class="device-item">
+            <span>Fejhallgató</span>
+            <strong id="hpStatus">-</strong>
+          </div>
+          <div class="device-item">
+            <span>Akkumulátor</span>
+            <strong id="battery">-</strong>
+          </div>
+          <div class="device-item accent" id="musicStatusRow">
+            <span>Tréning zene</span>
+            <strong id="musicCount">-</strong>
+          </div>
+        </div>
+
+        <div class="device-divider"></div>
+
+        <div class="device-grid device-grid-secondary">
+          <div class="device-item device-item-wide">
+            <span>IP cím</span>
+            <strong id="wifiIp">-</strong>
+          </div>
+          <div class="device-item">
+            <span>Kalibráció</span>
+            <strong id="calibStatus">-</strong>
+          </div>
+          <div class="device-item device-item-wide accent">
+            <span>Frissítés</span>
+            <strong id="otaStatus">Nincs ellenőrizve</strong>
+          </div>
+        </div>
+
+        <div class="device-actions compact">
+          <button id="btnCheckUpdate" disabled>Frissítés ellenőrzése</button>
+        </div>
+      </section>
       
       <div class="sidebar-footer">
   <div id="lang-selector-container">

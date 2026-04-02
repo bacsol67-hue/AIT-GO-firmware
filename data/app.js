@@ -174,7 +174,22 @@ const mockStrings = {
   "calibration_profile_create_btn": "Profil létrehozása",
   "calibration_profile_created": "Profil létrehozva és aktiválva!",
   "active_client_on_device": "Aktív kliens az eszközön",
-"no_active_client": "Nincs aktív kliens"
+"no_active_client": "Nincs aktív kliens",
+  "client_status_active": "Aktív",
+  "client_status_inactive": "Nincs aktiválva",
+  "client_status_paused": "Szüneteltetve",
+  "client_status_completed": "Befejezve",
+  "client_progress_label": "Tréning állapot",
+  "client_sessions_completed": "elvégzett alkalom",
+  "client_total_sessions": "tervezett alkalom",
+  "client_activate_btn": "Aktiválás",
+  "client_deactivate_btn": "Leállítás",
+  "client_switch_confirm": "Már van aktív kliens. Átvált erre a kliensre?",
+  "client_activate_failed": "Az aktiválás nem sikerült.",
+  "client_deactivate_failed": "A leállítás nem sikerült.",
+  "client_completed_action": "Új ciklus később",
+  "device_ready": "Rendben",
+  "device_needs_attention": "Figyelem"
   },
   "en": {
     "language_name": "English",
@@ -340,7 +355,22 @@ const mockStrings = {
   "calibration_profile_create_btn": "Create Profile",
   "calibration_profile_created": "Profile created and activated!",
   "active_client_on_device": "Active client on device",
-"no_active_client": "No active client"
+"no_active_client": "No active client",
+  "client_status_active": "Active",
+  "client_status_inactive": "Inactive",
+  "client_status_paused": "Paused",
+  "client_status_completed": "Completed",
+  "client_progress_label": "Training status",
+  "client_sessions_completed": "completed sessions",
+  "client_total_sessions": "planned sessions",
+  "client_activate_btn": "Activate",
+  "client_deactivate_btn": "Stop",
+  "client_switch_confirm": "Another client is already active. Switch to this client?",
+  "client_activate_failed": "Activation failed.",
+  "client_deactivate_failed": "Stop failed.",
+  "client_completed_action": "New cycle later",
+  "device_ready": "Ready",
+  "device_needs_attention": "Attention"
   }
 };
 
@@ -500,6 +530,31 @@ const AUDIOGRAM_DB_MAX = 120;
 // Lejátszási állapotok (web-oldal szintjén)
 let isTherapyPlaybackActive = false;  // valódi tréning blokk megy
 let isTestPlaybackActive    = false;  // kalibrációs fehérzaj / teszt zene
+let calibrationQuietModeActive = false;
+
+function isHeadphonePlaybackActive() {
+  return !!(isTherapyPlaybackActive || isTestPlaybackActive);
+}
+
+function beginCalibrationQuietMode() {
+  calibrationQuietModeActive = true;
+  stopPresenceKeepalive();
+  if (typeof window.mqttPauseForPlayback === 'function') {
+    try { window.mqttPauseForPlayback(); } catch (_) {}
+  }
+}
+
+function endCalibrationQuietMode() {
+  calibrationQuietModeActive = false;
+  startPresenceKeepalive();
+  if (typeof window.mqttResumeAfterPlayback === 'function') {
+    try { window.mqttResumeAfterPlayback(); } catch (_) {}
+  }
+}
+
+function isCalibrationNetworkQuiet() {
+  return !!calibrationQuietModeActive;
+}
 
 // --- UTILITY / API FUNCTIONS ---
 // MÓDOSÍTOTT: eszköz állapotának lekérése az /api/status-ról
@@ -542,6 +597,93 @@ async function fetchDeviceStatus() {
   };
 }
 
+
+
+function normalizeSerialNumber(sn) {
+  if (!sn) return null;
+  if (sn.startsWith('AIT-GO-')) return sn;
+  if (sn.startsWith('GO-')) return 'AIT-GO-' + sn.substring(3);
+  return sn;
+}
+
+function formatTrainingMusicStatus(data) {
+  if (!data) return { text: '—', color: '' };
+  const status = data.music_status || '';
+  if (status === 'no_sd') return { text: 'Nincs SD', color: '#f59e0b' };
+  if (status === 'error') return { text: 'Olvasási hiba', color: '#ef4444' };
+  if (status === 'empty') return { text: '0 fájl', color: '#ef4444' };
+  if (typeof data.music_files === 'number') return { text: `${data.music_files} fájl`, color: data.music_files > 0 ? '#98f0a8' : '#ef4444' };
+  return { text: '—', color: '' };
+}
+
+async function refreshSystemStatus() {
+  try {
+    const r = await fetch('/api/system/status', { cache: 'no-store' });
+    if (!r.ok) throw new Error('HTTP ' + r.status);
+    const data = await r.json();
+
+    const setText = (id, value) => {
+      const el = document.getElementById(id);
+      if (el) el.textContent = value;
+    };
+
+    setText('fwVersion', data.firmware || '—');
+    setText('deviceSn', normalizeSerialNumber(data.serial_number || data.sn || mockDeviceState.serial_number) || '—');
+
+    let wifiLabel = '—';
+    if (data.wifi) {
+      if (data.wifi.mode === 'AP') wifiLabel = 'AP mód';
+      else if (data.wifi.mode === 'STA' && data.wifi.connected) wifiLabel = 'Csatlakozva';
+      else if (data.wifi.mode === 'STA') wifiLabel = 'Nincs kapcsolat';
+      else if (data.wifi.mode === 'OFF') wifiLabel = 'Kikapcsolva';
+    }
+    setText('wifiMode', wifiLabel);
+    setText('wifiIp', (data.wifi && data.wifi.ip) ? data.wifi.ip : '—');
+    setText('hpStatus', data.headphone ? 'Csatlakoztatva' : 'Nincs');
+    setText('battery', (typeof data.battery === 'number') ? `${data.battery}%` : '—');
+    const musicInfo = formatTrainingMusicStatus(data);
+    setText('musicCount', musicInfo.text);
+    const musicEl = document.getElementById('musicCount');
+    if (musicEl) musicEl.style.color = musicInfo.color || '';
+    setText('calibStatus', data.calibration || 'Nincs');
+
+    const healthEl = document.getElementById('deviceHealth');
+    if (healthEl) {
+      const needsAttention = !data.headphone || !data.battery || data.battery < 20 || !data.calibration || data.calibration === 'Nincs';
+      healthEl.textContent = needsAttention ? getText('device_needs_attention') : getText('device_ready');
+      healthEl.style.background = needsAttention ? 'rgba(253,224,71,0.92)' : 'rgba(134,217,147,0.92)';
+      healthEl.style.color = needsAttention ? '#713f12' : '#14532d';
+    }
+
+    let otaLabel = 'Nincs ellenőrizve';
+    if (data.ota) {
+      if (data.ota.update_available && data.ota.available_version) otaLabel = `Elérhető: ${data.ota.available_version}`;
+      else if (data.ota.state === 'up_to_date') otaLabel = 'Naprakész';
+      else if (data.ota.state === 'checking') otaLabel = 'Ellenőrzés...';
+    }
+    setText('otaStatus', otaLabel);
+
+    if (!(data.serial_number || data.sn || mockDeviceState.serial_number)) {
+      fetchCalibrationStatusSnapshot().then(s => {
+        const serial = normalizeSerialNumber(s.serial_number || s.sn) || '—';
+        mockDeviceState.serial_number = serial;
+        const el = document.getElementById('deviceSn');
+        if (el) el.textContent = serial;
+      }).catch(() => {});
+    }
+
+    if (data.active_client_id != null) {
+      mockDeviceState.active_client_id = String(data.active_client_id);
+      mockDeviceState.active_client_name = data.active_client_name || null;
+    } else {
+      mockDeviceState.active_client_id = null;
+      mockDeviceState.active_client_name = null;
+    }
+  } catch (e) {
+    console.warn('[SystemStatus] frissítés sikertelen', e);
+  }
+}
+
 // --- Presence keepalive a tréner módhoz ---
 let __presenceTimer = null;
 
@@ -557,10 +699,14 @@ function presencePing(payload = {}) {
 // Indításkor 10 másodpercenként küldünk PING-et
 function startPresenceKeepalive() {
   if (__presenceTimer) clearInterval(__presenceTimer);
+  if (isCalibrationNetworkQuiet()) return;
+
   // ha van éppen kiválasztott kliens neve, ide behelyettesíthető:
   const currentClient = (window.newClient && window.newClient.name) ? window.newClient.name : "";
   presencePing({ client: currentClient });
-  __presenceTimer = setInterval(() => presencePing({ client: currentClient }), 10000);
+  __presenceTimer = setInterval(() => {
+    if (!isCalibrationNetworkQuiet()) presencePing({ client: currentClient });
+  }, 10000);
 }
 
 function stopPresenceKeepalive() {
@@ -665,10 +811,12 @@ function populateLanguageSelector() {
 }
 function updateUiText() {
   document.getElementById('header-title-text').textContent = getText('header_title');
-  document.querySelector('#nav-clients span').textContent = getText('nav_clients');
-  document.querySelector('#nav-calibration span').textContent = getText('nav_calibration');
-  document.querySelector('#nav-activate span').textContent = getText('nav_activate');
-  document.querySelector('#nav-log span').textContent = getText('nav_log');
+  const navClients = document.querySelector('#nav-clients span');
+  const navCalibration = document.querySelector('#nav-calibration span');
+  const navLog = document.querySelector('#nav-log span');
+  if (navClients) navClients.textContent = getText('nav_clients');
+  if (navCalibration) navCalibration.textContent = getText('nav_calibration');
+  if (navLog) navLog.textContent = getText('nav_log');
 }
 function changeLanguage(langCode) {
   currentLang = langCode;
@@ -751,7 +899,6 @@ function renderPage(pageId, navElement = null) {
       'clients': renderClientListPage,
       'calibration': renderCalibrationPage,
       'log': renderLogPage,
-      'activate': renderActivatePage,
     };
     const fn = router[pageId];
     if (fn) fn();
@@ -820,20 +967,201 @@ function drawAudiogram(side) {
 }
 
 // --- PAGE RENDERERS ---
+
+function iconSvg(name) {
+  const icons = {
+    plus: `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 5v14"></path><path d="M5 12h14"></path></svg>`,
+    edit: `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 20h9"></path><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4Z"></path></svg>`,
+    play: `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="currentColor"><path d="M8 5.14v13.72a1 1 0 0 0 1.5.86l11-6.86a1 1 0 0 0 0-1.72l-11-6.86A1 1 0 0 0 8 5.14Z"></path></svg>`,
+    stop: `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="currentColor"><rect x="6" y="6" width="12" height="12" rx="2"></rect></svg>`
+  };
+  return icons[name] || '';
+}
+
+function getClientProgressInfo(client) {
+  const total = Array.isArray(client.trainings) && client.trainings.length ? client.trainings.length : 10;
+  const completedRaw = Number(client.completed_blocks ?? client.completedBlocks ?? 0);
+  const completed = Number.isFinite(completedRaw) ? Math.max(0, Math.min(total, completedRaw)) : 0;
+  return { completed, total, percent: total > 0 ? Math.round((completed / total) * 100) : 0 };
+}
+
+function getClientStatusMeta(client, activeClientId) {
+  const { completed, total } = getClientProgressInfo(client);
+  const isActive = activeClientId !== null && String(client.id) === activeClientId;
+  if (isActive) return { key: 'client_status_active', css: 'active', card: 'is-active' };
+  if (completed >= total && total > 0) return { key: 'client_status_completed', css: 'completed', card: 'is-completed' };
+  if (completed > 0) return { key: 'client_status_paused', css: 'paused', card: '' };
+  return { key: 'client_status_inactive', css: '', card: '' };
+}
+
 function renderClientListPage(){
   const contentArea = document.getElementById('content-area');
-  let clientRows = mockClients.map(c => `<tr><td>${c.name}</td><td><button class="btn" data-page-id="datasheet_${c.id}">${getText('edit_btn')}</button></td></tr>`).join('');
+  const activeClientId = (mockDeviceState && mockDeviceState.active_client_id != null)
+    ? String(mockDeviceState.active_client_id)
+    : null;
+
+  const activeClient = activeClientId !== null
+    ? mockClients.find(c => String(c.id) === activeClientId)
+    : null;
+
+  const bannerHtml = `
+    <div class="active-client-banner">
+      <div class="active-client-dot"></div>
+      <div>
+        <strong>${getText('active_client_on_device')}:</strong>
+        <span>${activeClient ? activeClient.name : getText('no_active_client')}</span>
+      </div>
+    </div>`;
+
+  const cards = mockClients.map(c => {
+    const progress = getClientProgressInfo(c);
+    const statusMeta = getClientStatusMeta(c, activeClientId);
+    const dobText = c.dob || '—';
+    const hasAudiogram = !!(c.diagnostics && (c.diagnostics.hasAudiogram || c.diagnostics.has_audiogram));
+    return `
+      <article class="client-card ${statusMeta.card}">
+        <div class="client-card-header">
+          <div>
+            <h3 class="client-card-name">${c.name}</h3>
+            <p class="client-card-subtitle">${getText('client_progress_label')}: ${progress.completed} / ${progress.total}</p>
+          </div>
+          <span class="client-status-badge ${statusMeta.css}">${getText(statusMeta.key)}</span>
+        </div>
+
+        <div class="client-progress-top">
+          <strong>${progress.completed} / ${progress.total} ${getText('client_sessions_completed').toLowerCase()}</strong>
+          <span>${progress.percent}%</span>
+        </div>
+        <div class="client-progress-track">
+          <div class="client-progress-fill" style="width:${progress.percent}%"></div>
+        </div>
+
+        <div class="client-meta-grid">
+          <div class="client-meta">
+            <span>${getText('dob_label')}</span>
+            <strong>${dobText}</strong>
+          </div>
+          <div class="client-meta">
+            <span>Audiogram</span>
+            <strong>${hasAudiogram ? 'Igen' : 'Nincs'}</strong>
+          </div>
+          <div class="client-meta">
+            <span>${getText('client_sessions_completed')}</span>
+            <strong>${progress.completed}</strong>
+          </div>
+          <div class="client-meta">
+            <span>${getText('client_total_sessions')}</span>
+            <strong>${progress.total}</strong>
+          </div>
+        </div>
+
+        <div class="client-card-actions">
+          <button class="btn btn-secondary btn-icon" data-page-id="datasheet_${c.id}">${iconSvg('edit')}<span>${getText('edit_btn')}</span></button>
+          ${statusMeta.css === 'active'
+            ? `<button class="btn btn-danger btn-icon" data-action="deactivate-client" data-client-id="${c.id}">${iconSvg('stop')}<span>${getText('client_deactivate_btn')}</span></button>`
+            : `<button class="btn btn-primary btn-icon" data-action="activate-client" data-client-id="${c.id}">${iconSvg('play')}<span>${getText('client_activate_btn')}</span></button>`}
+        </div>
+      </article>`;
+  }).join('');
+
   contentArea.innerHTML = `<article>
       <header>
         <h2>${getText('clients_title')}</h2>
         <p>${getText('clients_instructions')}</p>
       </header>
-      <button class="btn" data-page-id="datasheet_new">${getText('new_client_btn')}</button>
-      <table>
-        <thead><tr><th>${getText('name_header')}</th><th>${getText('action_header')}</th></tr></thead>
-        <tbody>${clientRows}</tbody>
-      </table>
+      ${bannerHtml}
+      <div class="clients-toolbar">
+        <button class="btn btn-primary btn-icon" data-page-id="datasheet_new">${iconSvg('plus')}<span>${getText('new_client_btn')}</span></button>
+      </div>
+      <section class="clients-grid">
+        ${cards || `<article class="client-card"><p>${getText('no_data_available')}</p></article>`}
+      </section>
     </article>`;
+}
+
+async function activateClientFromList(clientId) {
+  const activeClient = mockClients.find(c => String(c.id) === String(clientId));
+  if (!activeClient) {
+    alert(getText('client_activate_failed'));
+    return;
+  }
+
+  if (mockDeviceState.active_client_id != null && String(mockDeviceState.active_client_id) !== String(clientId)) {
+    const ok = confirm(getText('client_switch_confirm'));
+    if (!ok) return;
+  }
+
+  try {
+    await fetch('/api/clients', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(mockClients),
+    });
+  } catch (e) {
+    console.warn('POST /api/clients failed', e);
+  }
+
+  await loadCalibrationFromDevice();
+
+  let blockNo = Math.max(1, Math.min((Number(activeClient.completed_blocks ?? 0) || 0) + 1, Array.isArray(activeClient.trainings) ? activeClient.trainings.length : 1));
+  let percentForBlock = null;
+  if (activeClient && Array.isArray(activeClient.trainings) && activeClient.trainings.length >= blockNo) {
+    const sessionData = activeClient.trainings[blockNo - 1];
+    const vl = Number(sessionData.vl);
+    const vr = Number(sessionData.vr);
+    let targetDb;
+    if (activeClient.diagnostics && activeClient.diagnostics.stuttering) {
+      targetDb = Number.isFinite(vr) ? vr : vl;
+    } else if (Number.isFinite(vl) && Number.isFinite(vr)) {
+      targetDb = (vl + vr) / 2.0;
+    } else {
+      targetDb = Number.isFinite(vl) ? vl : vr;
+    }
+
+    const p = getPercentForDb(targetDb);
+    if (!isNaN(p)) {
+      const pp = Math.round(p);
+      if (pp >= 0 && pp <= 100) percentForBlock = pp;
+    }
+  }
+
+  const body = { client_id: clientId, block: blockNo };
+  if (percentForBlock !== null) body.percent = percentForBlock;
+
+  try {
+    const res = await fetch('/api/session/start', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(body),
+    });
+    if (!res.ok) throw new Error('HTTP ' + res.status);
+
+    mockDeviceState.active_client_id = String(clientId);
+    mockDeviceState.active_client_name = activeClient.name;
+    isTherapyPlaybackActive = true;
+    isTestPlaybackActive = false;
+    showNotification('sync_success_notification');
+    renderClientListPage();
+    refreshSystemStatus();
+  } catch (e) {
+    console.warn('POST /api/session/start failed', e);
+    alert(getText('client_activate_failed'));
+  }
+}
+
+async function deactivateClientFromList(clientId) {
+  try {
+    const res = await fetch('/api/session/stop', { method: 'POST' });
+    if (!res.ok) throw new Error('HTTP ' + res.status);
+    mockDeviceState.active_client_id = null;
+    mockDeviceState.active_client_name = null;
+    isTherapyPlaybackActive = false;
+    renderClientListPage();
+    refreshSystemStatus();
+  } catch (e) {
+    console.warn('POST /api/session/stop failed', e);
+    alert(getText('client_deactivate_failed'));
+  }
 }
 
 // SZINKRON – módosítva: státusz lekérés + POST /api/clients
@@ -1293,16 +1621,16 @@ function getPercentForDb(targetDb) {
 // Teszt fehérzaj indítása a kalibrációs fehérzaj fájllal
 // Teszt fehérzaj indítása a kalibrációs fehérzaj fájllal
 function startTestWhiteNoise() {
+  isTherapyPlaybackActive = false;
+  isTestPlaybackActive = true;
+  beginCalibrationQuietMode();
+
   const slider = document.getElementById('test-volume');
   let dB = slider ? parseInt(slider.value, 10) : 55;
   if (isNaN(dB)) dB = 55;
 
   const percent = getPercentForDb(dB);
   setOutputVolume(percent);
-
-  // Tréning biztosan ne legyen aktív ilyenkor
-  isTherapyPlaybackActive = false;
-  isTestPlaybackActive    = true;
 
   fetch('/api/play?path=/pinknoise/band_limited_pink_noise_125_8000Hz_5min_matched.wav')
     .catch(e => console.warn('GET /api/play (white noise) failed', e));
@@ -1310,16 +1638,16 @@ function startTestWhiteNoise() {
 
 // Teszt zene – az első zene a /musics könyvtárból
 function startTestMusic() {
+  isTherapyPlaybackActive = false;
+  isTestPlaybackActive = true;
+  beginCalibrationQuietMode();
+
   const slider = document.getElementById('test-volume');
   let dB = slider ? parseInt(slider.value, 10) : 55;
   if (isNaN(dB)) dB = 55;
 
   const percent = getPercentForDb(dB);
   setOutputVolume(percent);
-
-  // Tréning biztosan ne legyen aktív ilyenkor
-  isTherapyPlaybackActive = false;
-  isTestPlaybackActive    = true;
 
   // ha a firmware úgy van megírva, hogy path nélkül az első zenét játssza:
   fetch('/api/play')
@@ -1329,9 +1657,15 @@ function startTestMusic() {
 // Lejátszás leállítása (fehérzaj + zene)
 function stopTestPlayback() {
   isTestPlaybackActive = false;
+  isTherapyPlaybackActive = false;
+  endCalibrationQuietMode();
 
   fetch('/api/stop')
     .catch(e => console.warn('GET /api/stop failed', e));
+
+  if (currentPage === 'calibration') {
+    setTimeout(() => { refreshCalibrationSectionI(); }, 150);
+  }
 }
 
 
@@ -1460,26 +1794,46 @@ function setHeaderConnectionStatus(state, label = '') {
 }
 
 
-async function fetchDeviceIdentity() {
+async function fetchCalibrationStatusSnapshot() {
   const r = await fetch('/api/status', { cache: 'no-store' });
   if (!r.ok) throw new Error('HTTP ' + r.status);
   const s = await r.json();
 
   lastDeviceContactTs = Date.now();
   setHeaderConnectionStatus('online', s.ap_ssid || '');
+  if (s.serial_number || s.sn) mockDeviceState.serial_number = normalizeSerialNumber(s.serial_number || s.sn);
 
+  return s;
+}
+
+async function fetchDeviceIdentity() {
+  const s = await fetchCalibrationStatusSnapshot();
   return {
     ap_ssid: s.ap_ssid || null,
     fw_version: s.fw_version || null,
     build_date: s.build_date || s.build || s.fw_date || null,
-    serial_number: s.serial_number || s.sn || null,
+    serial_number: normalizeSerialNumber(s.serial_number || s.sn) || null,
     mac: s.mac || null,
   };
 }
 
-async function refreshCalibrationSectionI() {
+async function refreshCalibrationSectionI(snapshot = null) {
   try {
-    const [id, st] = await Promise.all([fetchDeviceIdentity(), fetchDeviceStatus()]);
+    const s = snapshot || await fetchCalibrationStatusSnapshot();
+
+    const id = {
+      ap_ssid: s.ap_ssid || null,
+      fw_version: s.fw_version || null,
+      build_date: s.build_date || s.build || s.fw_date || null,
+      serial_number: normalizeSerialNumber(s.serial_number || s.sn) || null,
+      mac: s.mac || null,
+    };
+
+    const st = {
+      hp_connected: !!(s.hp_connected ?? s.hp_inserted),
+      dev_batt: (typeof s.dev_batt === 'number') ? s.dev_batt : null,
+      calib_ready: !!s.calib_ready,
+    };
 
     const fwEl = document.getElementById('calib-fw-version');
     const snEl = document.getElementById('calib-sn');
@@ -1616,34 +1970,6 @@ function renderCalibrationPage() {
       </header>
 
       <section class="ui-section calibration-section">
-        <div class="section-title">I. Valós idejű státusz és adatok</div>
-        <div class="section-body">
-          <div class="section-grid-status">
-            <div class="status-identity-box compact-identity-box compact-identity-box--three">
-              <div class="identity-row"><span>FW:</span><strong id="calib-fw-version">${CALIB_UI_FW_FALLBACK}</strong></div>
-              <div class="identity-row"><span>SN:</span><strong id="calib-sn">—</strong></div>
-              <div class="identity-row"><span>MAC:</span><strong id="calib-mac-address">—</strong></div>
-            </div>
-
-            <div class="status-realtime-box">
-              <span>Fejhallgató</span>
-              <strong id="calib-hp-state" class="status-realtime-value">—</strong>
-            </div>
-
-            <div class="status-realtime-box">
-              <span>Eszköz akkumulátor</span>
-              <strong id="calib-device-batt" class="status-realtime-value">—</strong>
-            </div>
-
-            <div class="status-realtime-box">
-              <span>Fejhallgató kalibráció</span>
-              <strong id="calib-calib-state" class="status-realtime-value">—</strong>
-            </div>
-          </div>
-        </div>
-      </section>
-
-      <section class="ui-section calibration-section">
         <div class="section-title">II. Fejhallgató kiválasztás</div>
         <div class="section-body">
           <div class="profile-active-row">
@@ -1764,6 +2090,9 @@ function startCalibration() {
   currentCalibStepIndex = 0;
   calibrationData = [];
   calibrationStarted = true;
+  isTherapyPlaybackActive = false;
+  isTestPlaybackActive = true;
+  beginCalibrationQuietMode();
   const firstPercent = CALIB_STEPS[0];
   setOutputVolume(firstPercent);
   fetch('/api/play?path=/pinknoise/band_limited_pink_noise_125_8000Hz_5min_matched.wav').catch(e => console.warn('GET /api/play (white noise, calib) failed', e));
@@ -1780,7 +2109,11 @@ function recordCalibStep() {
   const existingIdx = calibrationData.findIndex(d => d.percent === percent);
   if (existingIdx >= 0) calibrationData[existingIdx].db = measuredDb; else calibrationData.push({ percent, db: measuredDb });
   if (currentCalibStepIndex < CALIB_STEPS.length - 1) { currentCalibStepIndex++; const nextPercent = CALIB_STEPS[currentCalibStepIndex]; setOutputVolume(nextPercent); }
-  else { fetch('/api/stop').catch(e => console.warn('GET /api/stop (calib end) failed', e)); currentCalibStepIndex = CALIB_STEPS.length; }
+  else {
+    fetch('/api/stop').catch(e => console.warn('GET /api/stop (calib end) failed', e));
+    isTestPlaybackActive = false;
+    currentCalibStepIndex = CALIB_STEPS.length;
+  }
   renderCalibWorkspace();
   focusMeasurementInput(true);
 }
@@ -1825,6 +2158,7 @@ async function saveCalibration() {
       renderCalibWorkspace();
     }
 
+    endCalibrationQuietMode();
     await refreshCalibrationSectionI();
     await refreshMeasurementProfileLabel();
     await updateCalibrationStartButtonState();
@@ -2286,16 +2620,21 @@ function deleteClient(clientId) {
 
 async function updateClock() {
   try {
+    if (isCalibrationNetworkQuiet()) {
+      return;
+    }
+
+    if (currentPage === 'calibration') {
+      await refreshCalibrationSectionI();
+      return;
+    }
+
     const r = await fetch('/api/status', { cache: 'no-store' });
     if (!r.ok) throw new Error('HTTP ' + r.status);
     const s = await r.json();
 
     lastDeviceContactTs = Date.now();
     setHeaderConnectionStatus('online', s.ap_ssid || '');
-
-    if (currentPage === 'calibration') {
-      refreshCalibrationSectionI();
-    }
   } catch (e) {
     setHeaderConnectionStatus('offline');
     if (currentPage === 'calibration') {
@@ -2380,6 +2719,8 @@ function setupEventListeners() {
         'test-stop': () => stopTestPlayback(),
         'create-calibration-profile': () => createCalibrationProfile(),
         'select-calibration-profile': () => selectCalibrationProfile(),
+        'activate-client': () => activateClientFromList(clientId),
+        'deactivate-client': () => deactivateClientFromList(clientId),
       };
       if (actions[action]) actions[action]();
     }
@@ -2476,6 +2817,8 @@ document.addEventListener('DOMContentLoaded', async () => {
   populateLanguageSelector();
   setupEventListeners();
   renderPage('clients', document.getElementById('nav-clients'));
+  refreshSystemStatus();
+  setInterval(refreshSystemStatus, 2000);
   startPresenceKeepalive();
   seedDeviceTimeFromBrowser();
   updateClock();
@@ -2483,6 +2826,7 @@ document.addEventListener('DOMContentLoaded', async () => {
 });
 
 setInterval(() => {
+  if (isCalibrationNetworkQuiet()) return;
   fetch('/api/presence/ping', { method: 'GET' }).catch(()=>{});
 }, 5000);
 window.addEventListener('beforeunload', () => {
@@ -2504,6 +2848,7 @@ window.addEventListener('beforeunload', () => {
 
   let mqttClient = null;
   let mqttConnected = false;
+  let mqttPausedForPlayback = false;
 
   function loadScript(src, done){
     try{
@@ -2516,7 +2861,7 @@ window.addEventListener('beforeunload', () => {
   }
 
   function connectMQTT(){
-    if (!window.mqtt || !REMOTE_MQTT.enabled) return;
+    if (!window.mqtt || !REMOTE_MQTT.enabled || mqttPausedForPlayback || isCalibrationNetworkQuiet()) return;
     const url = `wss://${REMOTE_MQTT.host}:${REMOTE_MQTT.port}${REMOTE_MQTT.wsPath}`;
     mqttClient = window.mqtt.connect(url, {
       username: REMOTE_MQTT.username,
@@ -2536,10 +2881,13 @@ window.addEventListener('beforeunload', () => {
       }catch(_){}
       // trainer presence ping every 5s
       setInterval(() => {
+        if (mqttPausedForPlayback || isCalibrationNetworkQuiet()) return;
         try{ mqttPublish('presence/ping', {ui:'web', ts: Date.now(), ip: location.host || ''}); }catch(_){}
       }, 5000);
       // request a snapshot on connect
-      try{ mqttPublish('req/snapshot', {}); }catch(_){}
+      if (!(mqttPausedForPlayback || isCalibrationNetworkQuiet())) {
+        try{ mqttPublish('req/snapshot', {}); }catch(_){}
+      }
       console.log('[MQTT] connected');
     });
 
@@ -2570,7 +2918,20 @@ window.addEventListener('beforeunload', () => {
   // Public helpers (you can call these from existing UI code)
   window.mqttAvailable     = () => mqttConnected;
   window.mqttPublish       = mqttPublish;
-  window.mqttRequestSnapshot = () => { try{ mqttPublish('req/snapshot', {}); }catch(_){ } };
+  window.mqttPauseForPlayback = () => {
+    mqttPausedForPlayback = true;
+    try { if (mqttClient) mqttClient.end(true); } catch (_) {}
+    mqttClient = null;
+    mqttConnected = false;
+  };
+  window.mqttResumeAfterPlayback = () => {
+    if (!REMOTE_MQTT.enabled) return;
+    mqttPausedForPlayback = false;
+    if (!mqttClient && !isCalibrationNetworkQuiet()) {
+      try { connectMQTT(); } catch (_) {}
+    }
+  };
+  window.mqttRequestSnapshot = () => { if (!isCalibrationNetworkQuiet()) { try{ mqttPublish('req/snapshot', {}); }catch(_){ } } };
   window.mqttSendClients   = (clients) => { try{ mqttPublish('cmd/clients/set', {clients}); }catch(_){ } };
   window.mqttSendPlan      = (client_id, sessions) => { try{ mqttPublish('cmd/plan/set', {client_id, sessions}); }catch(_){ } };
   window.mqttOverrideLog   = (client_id, last_completed_block) => { try{ mqttPublish('cmd/log/override', {client_id, last_completed_block}); }catch(_){ } };

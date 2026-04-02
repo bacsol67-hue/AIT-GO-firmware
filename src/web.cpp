@@ -62,6 +62,10 @@ static constexpr const char* kLogDir = "/logs";
 static bool g_calib_wired_exists = false;
 static bool g_calib_bt_exists = false;
 
+// Cache SD music file scan to avoid repeated SD traversal from frequent /api/system/status polling.
+static int g_music_files_cached = -1;
+static bool g_music_scan_done = false;
+
 // -----------------------------------------------------------------------------
 // Client and log helpers
 // -----------------------------------------------------------------------------
@@ -416,11 +420,108 @@ static void handleClientsDelete(AsyncWebServerRequest* req) {
 // Generic API handlers
 // -----------------------------------------------------------------------------
 
+
+static int countMusicFilesOnSdCached() {
+  if (g_music_scan_done) {
+    return g_music_files_cached;
+  }
+
+  auto countInDir = [](const char* dirPath) -> int {
+    File dir = SD.open(dirPath);
+    if (!dir || !dir.isDirectory()) {
+      if (dir) dir.close();
+      return -2;
+    }
+    int count = 0;
+    File f = dir.openNextFile();
+    while (f) {
+      if (!f.isDirectory()) count++;
+      f.close();
+      f = dir.openNextFile();
+    }
+    dir.close();
+    return count;
+  };
+
+  int count = countInDir("/musics");
+  if (count == -2) count = countInDir("/music");
+  if (count == -2) count = -1;
+
+  g_music_files_cached = count;
+  g_music_scan_done = true;
+  Serial.printf("[WEB] Cached music files on SD: %d\n", g_music_files_cached);
+  return g_music_files_cached;
+}
+
+static void handleSystemStatus(AsyncWebServerRequest* req) {
+  DynamicJsonDocument doc(768);
+
+  doc["firmware"] = AITGO_FIRMWARE_VERSION;
+  doc["serial_number"] = String("AIT-GO-") + ensureSN().substring(3);
+
+  WifiStatus wifiSt = wifi_get_status();
+  JsonObject wifi = doc.createNestedObject("wifi");
+  const bool apMode = wifiSt.connected && wifiSt.ssid.startsWith("AIT-GO-");
+  wifi["mode"] = !wifi_is_enabled() ? "OFF" : (apMode ? "AP" : "STA");
+  wifi["connected"] = wifiSt.connected;
+  wifi["ip"] = wifiSt.ip;
+  wifi["ssid"] = wifiSt.ssid;
+
+  const bool hpInserted = audio_headphone_inserted();
+  doc["headphone"] = hpInserted;
+  doc["battery"] = M5.Power.getBatteryLevel();
+
+  const int musicFiles = countMusicFilesOnSdCached();
+  if (musicFiles < 0) {
+    doc["music_status"] = "no_sd";
+    doc["music_files"] = 0;
+  } else if (musicFiles == 0) {
+    doc["music_status"] = "empty";
+    doc["music_files"] = 0;
+  } else {
+    doc["music_status"] = "ok";
+    doc["music_files"] = musicFiles;
+  }
+
+  String calibStatus = "Nincs";
+  CalibrationProfile activeProfile;
+  if (state_calibration_get_active_profile(activeProfile)) {
+    calibStatus = (activeProfile.valid && activeProfile.point_count > 0) ? "Kész" : "Folyamatban";
+  }
+  doc["calibration"] = calibStatus;
+
+  JsonObject ota = doc.createNestedObject("ota");
+  ota["state"] = "not_checked";
+  ota["update_available"] = false;
+  ota["available_version"] = "";
+
+  const int activeIdx = state_get_active_client_idx();
+  if (activeIdx >= 0) {
+    doc["active_client_id"] = activeIdx;
+    AitClient client;
+    if (state_get_client(static_cast<size_t>(activeIdx), client)) {
+      doc["active_client_name"] = client.name;
+    }
+  }
+
+  String out;
+  serializeJson(doc, out);
+  sendJson(req, 200, out);
+}
+
+
 static void handleOptions(AsyncWebServerRequest* req) {
   auto* response = req->beginResponse(200);
   addCors(response);
   req->send(response);
 }
+
+static bool g_status_hp_cached = false;
+static uint32_t g_status_hp_cached_ms = 0;
+static bool g_status_calib_ready_cached = false;
+static uint32_t g_status_calib_ready_cached_ms = 0;
+static constexpr uint32_t kStatusHpCacheMs = 250;
+static constexpr uint32_t kStatusCalibCacheMs = 500;
 
 static void handleStatus(AsyncWebServerRequest* req) {
   DynamicJsonDocument doc(1024);
@@ -429,7 +530,13 @@ static void handleStatus(AsyncWebServerRequest* req) {
                     ? "trainer"
                     : (g_role == NETWORK_ROLE_CLIENT ? "client" : "offline");
 
-  const bool hpInserted = audio_headphone_inserted();
+  const uint32_t now = millis();
+  bool hpInserted = g_status_hp_cached;
+  if ((now - g_status_hp_cached_ms) > kStatusHpCacheMs) {
+    hpInserted = audio_headphone_inserted();
+    g_status_hp_cached = hpInserted;
+    g_status_hp_cached_ms = now;
+  }
   doc["bt_connected"] = false;
   doc["hp_inserted"] = hpInserted;
   doc["hp_connected"] = hpInserted;
@@ -440,19 +547,16 @@ static void handleStatus(AsyncWebServerRequest* req) {
 
     // Fejhallgató-kalibráció állapotát az AKTÍV profil alapján adjuk vissza.
   // Így a UI helyesen mutatja, hogy a kiválasztott fejhallgatóhoz van-e görbe.
-  bool calibReadyForActiveProfile = false;
-
-  CalibrationProfile activeProfile;
-  if (state_calibration_get_active_profile(activeProfile)) {
-    calibReadyForActiveProfile =
-        activeProfile.valid && (activeProfile.point_count > 0);
-
-    Serial.printf("[CALIB] STATUS active profile %s -> %d point(s), valid=%s\n",
-                  activeProfile.unit_id.c_str(),
-                  activeProfile.point_count,
-                  activeProfile.valid ? "YES" : "NO");
-  } else {
-    Serial.println("[CALIB] STATUS active profile -> NONE");
+  bool calibReadyForActiveProfile = g_status_calib_ready_cached;
+  if ((now - g_status_calib_ready_cached_ms) > kStatusCalibCacheMs) {
+    calibReadyForActiveProfile = false;
+    CalibrationProfile activeProfile;
+    if (state_calibration_get_active_profile(activeProfile)) {
+      calibReadyForActiveProfile =
+          activeProfile.valid && (activeProfile.point_count > 0);
+    }
+    g_status_calib_ready_cached = calibReadyForActiveProfile;
+    g_status_calib_ready_cached_ms = now;
   }
 
   // A wired/bt mezőket is ehhez igazítjuk, hogy a frontend ne globális,
@@ -468,7 +572,7 @@ static void handleStatus(AsyncWebServerRequest* req) {
   {
     String macNoColon = WiFi.macAddress();
     macNoColon.replace(":", "");
-    doc["serial_number"] = ensureSN();
+    doc["serial_number"] = String("AIT-GO-") + ensureSN().substring(3);
   }
 
   const int activeIdx = state_get_active_client_idx();
@@ -1239,8 +1343,13 @@ static void handleSessionStart(AsyncWebServerRequest* req,
 void web_begin(AsyncWebServer* server) {
   g_srv = server;
 
+  // Scan SD music files once at web startup. Repeated scans from the polling
+  // endpoint can stall async_tcp and trip the watchdog.
+  countMusicFilesOnSdCached();
+
   g_srv->on("/api/*", HTTP_OPTIONS, handleOptions);
   g_srv->on("/api/status", HTTP_GET, handleStatus);
+  g_srv->on("/api/system/status", HTTP_GET, handleSystemStatus);
 
   g_srv->on("/api/clients", HTTP_GET, handleClientsGet);
   g_srv->on("/api/clients",

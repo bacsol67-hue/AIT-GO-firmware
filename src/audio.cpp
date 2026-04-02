@@ -36,6 +36,7 @@ static inline float softclip_approx(float x) {
 #include "freertos/queue.h"
 #include "freertos/semphr.h"
 static volatile bool g_music_playback_active = false;
+static volatile bool g_headphone_program_active = false;
 // The command queue is created in main.cpp.
 extern QueueHandle_t audioCommandQueue;
 
@@ -357,7 +358,7 @@ static uint32_t g_gain_ramp_start_ms   = 0;
 static uint32_t g_gain_ramp_end_ms     = 0;
 static constexpr uint32_t AUDIO_FADE_IN_MS       = 10000;
 static constexpr uint32_t AUDIO_FADE_RESUME_MS   = 10000;
-static constexpr uint32_t AUDIO_FADE_VOLSTEP_MS  = 120;
+static constexpr uint32_t AUDIO_FADE_VOLSTEP_MS  = 320;
 static constexpr uint32_t AUDIO_FADE_OUT_MS      = 80;
 static constexpr uint32_t AUDIO_FADE_TRACK_MS    = 120;
 
@@ -640,6 +641,14 @@ static bool path_is_testnoise(const char* path)
   return (strncmp(path, "/whitenoise/", 11) == 0) || (strncmp(path, "/pinknoise/", 10) == 0);
 }
 
+static inline bool route_should_stay_after_stop()
+{
+  // For preview / calibration / test playback we keep the headphone route armed
+  // and only fade the digital gain to zero. This avoids a pop caused by
+  // immediate DAC route switching after stop.
+  return (g_current_start_mode == AudioStartMode::Preview) && !g_music_playback_active;
+}
+
 static void cleanup_decoder()
 {
   if (g_dec) {
@@ -714,6 +723,7 @@ static void start_playback_internal(const char* path, AudioStartMode mode)
   if (!path_is_prompts(path) && !audio_headphone_inserted()) {
     Serial.println("[AUDIO] Nincs vezetékes fejhallgató -> zene tiltva");
     g_music_playback_active = false;
+    g_headphone_program_active = false;
     apply_dac_output(AUDIO_DAC_OUT_NONE);
     return;
   }
@@ -727,12 +737,18 @@ static void start_playback_internal(const char* path, AudioStartMode mode)
   } else {
     apply_dac_output(AUDIO_DAC_OUT_HEADPHONE);
   }
-  // Training music activity flag.
+  // Any non-prompt playback on headphones counts as headphone program playback
+  // (training music, test music, calibration/test noise).
+  g_headphone_program_active = !path_is_prompts(path);
+
+  // Keep the original training-music-only flag for logic that truly belongs only
+  // to training music.
   g_music_playback_active = (!path_is_prompts(path) && !path_is_testnoise(path));
 
   if (!SD.exists(path)) {
     Serial.printf("[AUDIO] Nem találom: %s\n", path);
     g_music_playback_active = false;
+    g_headphone_program_active = false;
     apply_dac_output(AUDIO_DAC_OUT_NONE);
     return;
   }
@@ -747,9 +763,9 @@ static void start_playback_internal(const char* path, AudioStartMode mode)
     Serial.printf("[AUDIO] Ismeretlen kiterjesztés: %s\n", path);
     cleanup_decoder();
     g_music_playback_active = false;
+    g_headphone_program_active = false;
     apply_dac_output(AUDIO_DAC_OUT_NONE);
     return;
-    g_music_playback_active = false;
   }
 
   // Gain policy:
@@ -778,6 +794,7 @@ static void start_playback_internal(const char* path, AudioStartMode mode)
     Serial.printf("[AUDIO] Decoder begin FAIL: %s\n", path);
     cleanup_decoder();
     g_music_playback_active = false;
+    g_headphone_program_active = false;
     apply_dac_output(AUDIO_DAC_OUT_NONE);
     return;
   }
@@ -836,8 +853,11 @@ static void stop_internal()
   g_gain_target = 0.0f;
   g_gain_ramp_start_ms = 0;
   g_gain_ramp_end_ms = 0;
-  apply_dac_output(AUDIO_DAC_OUT_NONE);
+    if (!route_should_stay_after_stop()) {
+    apply_dac_output(AUDIO_DAC_OUT_NONE);
+  }
   g_music_playback_active = false;
+  g_headphone_program_active = false;
   g_track_ended = false;
   g_track_end_pending = false;
   g_track_end_is_decode_fail = false;
@@ -934,7 +954,7 @@ void audioTask(void* pv)
   if (p > 100) p = 100;
 
   // Demo-safe guard: ignore 0..5% volume commands while training music is active.
-  if (g_music_playback_active && p <= 5) {
+  if (g_headphone_program_active && p <= 5) {
     Serial.printf("[AUDIO] IGNORE volume %u%% while training music is active (%s)\n",
                   p, g_now_path);
     if (g_i2s) g_i2s->SetGain(g_gain);
@@ -942,6 +962,13 @@ void audioTask(void* pv)
   }
 
   g_gain = percent_to_gain(p);
+
+  // Keep a little headroom for preview/test playback so the 90 -> 100% step
+  // does not hit the very top of the analog/digital path.
+  if (!g_music_playback_active && g_current_start_mode == AudioStartMode::Preview && g_gain > 0.92f) {
+    g_gain = 0.92f;
+  }
+
   g_lr_mul_l = 1.0f;
   g_lr_mul_r = 1.0f;
 
@@ -967,6 +994,10 @@ void audioTask(void* pv)
           float gl = percent_to_gain(pl);
           float gr = percent_to_gain(pr);
           float base = (gl > gr) ? gl : gr;
+
+          if (!g_music_playback_active && g_current_start_mode == AudioStartMode::Preview && base > 0.92f) {
+            base = 0.92f;
+          }
 
           g_gain = base;
           if (base <= 0.000001f) {
@@ -1040,6 +1071,7 @@ void audioTask(void* pv)
       if (g_dec) g_dec->stop();
       cleanup_decoder();
       g_music_playback_active = false;
+      g_headphone_program_active = false;
       g_retry_count = 0;
       g_retry_pending = false;
       g_force_seamless_handoff = true;
@@ -1061,7 +1093,7 @@ void audioTask(void* pv)
     // Random LP/HP switching scheduler.
     alt_filter_tick(millis());
 
-    if (millis() - lastStackLogMs >= 30000) {
+    if (!g_running && (millis() - lastStackLogMs >= 30000)) {
       lastStackLogMs = millis();
       UBaseType_t hw = uxTaskGetStackHighWaterMark(nullptr);
       Serial.printf("[AUDIO] stack high watermark: %u words (~%u bytes free)\n",
@@ -1155,7 +1187,7 @@ void audio_set_volume_percent(uint8_t percent)
 {
   // DEMO-SAFE HARD GUARD:
   // Ha tréningzene szól, 0..5% hangerőparancsot teljesen eldobjuk.
-  if (g_music_playback_active && percent <= 5) {
+  if (g_headphone_program_active && percent <= 5) {
     Serial.printf("[AUDIO] DROP volume %u%% while training music is active (%s)\n",
                   percent, g_now_path);
     return;

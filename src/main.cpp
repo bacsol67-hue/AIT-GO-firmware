@@ -69,16 +69,16 @@ void setup() {
   // Megjegyzés: 77728 mellett I2S DMA buffer allocation hiba lépett fel, ezért a dokumentált célérték helyett a mért stabil érték került elfogadásra.
   
   BaseType_t ok = xTaskCreatePinnedToCore(
-      audioTask,
-      "AudioTask",
-      24576,
-      (void*)audioCommandQueue,
-      4,
-      &audioTaskHandle,
-      0);
-  if (ok != pdPASS) {
-    Serial.println("[AUDIO] Error: AudioTask start failed.");
-  }
+    audioTask,
+    "AudioTask",
+    24576,
+    (void*)audioCommandQueue,
+    4,
+    &audioTaskHandle,
+    0);
+if (ok != pdPASS) {
+  Serial.println("[AUDIO] Error: AudioTask start failed.");
+}
 
   wifi_begin(devCfg);
   web_begin(&g_server);
@@ -120,15 +120,16 @@ void loop() {
   if (touched) last_user_ms = now;
 
   const bool training_active = protocol_is_session_active();
+  const bool audio_running   = audio_is_running();
 
   // protocol_check_start_gate() may touch I2C (codec / headphone detect), so
-  // do not poll it while music playback is active.
+  // do not poll it while any audio playback is active.
   static uint32_t       last_gate_check_ms = 0;
   static int            gate_wait_sec      = 0;
   static int            gate_next_blk      = 0;
   static ProtoStartGate gate               = PROTO_GATE_TIME_NOT_READY;
 
-  if (!training_active && (now - last_gate_check_ms >= 1000UL)) {
+  if (!training_active && !audio_running && (now - last_gate_check_ms >= 1000UL)) {
     last_gate_check_ms = now;
     gate = protocol_check_start_gate(&gate_wait_sec, &gate_next_blk);
   }
@@ -144,7 +145,7 @@ void loop() {
   constexpr uint8_t BRIGHT_DIM    = 30;
 
   uint8_t target_bright = BRIGHT_NORMAL;
-  if (!training_active && idle_ms > (waiting_mode ? 15000UL : 60000UL)) {
+  if (!training_active && !audio_running && idle_ms > (waiting_mode ? 15000UL : 60000UL)) {
     target_bright = BRIGHT_DIM;
   }
 
@@ -222,7 +223,7 @@ void loop() {
   static String lastName;
 
   bool hp = lastHp;
-  if (!training_active) {
+  if (!training_active && !audio_running) {
     hp = audio_headphone_inserted();
   }
   const int    batt = -1;
